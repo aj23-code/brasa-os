@@ -1,0 +1,33 @@
+Window.SetBackgroundTopColor(0.07, 0.07, 0.08);
+Window.SetBackgroundBottomColor(0.07, 0.07, 0.08);
+
+hex = Image("hex.png");
+core = Image("core.png");
+word = Image("wordmark.png");
+
+for (i = 0; i < 24; i++)
+    spinner[i] = Image("spinner-" + i + ".png");
+
+cx = Window.GetWidth() / 2;
+cy = Window.GetHeight() / 2;
+sh = Window.GetHeight();
+
+hex_sprite = Sprite(hex);
+hex_sprite.SetPosition(cx - hex.GetWidth() / 2, cy - hex.GetHeight() / 2 - 40, 1);
+
+core_sprite = Sprite(core);
+core_sprite.SetPosition(cx - core.GetWidth() / 2, cy - core.GetHeight() / 2 - 40, 2);
+
+word_sprite = Sprite(word);
+word_sprite.SetPosition(cx - word.GetWidth() / 2, cy + hex.GetHeight() / 2 - 20, 1);
+
+spinner_sprite = Sprite(spinner[0]);
+spinner_sprite.SetPosition(cx - spinner[0].GetWidth() / 2, sh - 120, 3);
+
+frame = 0;
+fun refresh_callback() {
+    frame = frame + 1;
+    core_sprite.SetOpacity(0.6 + 0.4 * Math.Sin(frame / 10));
+    spinner_sprite.SetImage(spinner[Math.Int(frame / 2) % 24]);
+}
+Plymouth.SetRefreshFunction(refresh_callback);

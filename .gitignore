@@ -1,0 +1,52 @@
+# --- User data: NEVER commit ROMs or recomp builds ---
+*.z64
+*.n64
+*.v64
+*.Z64
+*.N64
+*.V64
+*.ndd
+# Switch dumps / extracted game data (user data, never in the repo)
+*.nsp
+*.xci
+*.nca
+*.nsz
+*.xcz
+*.NSP
+*.XCI
+*.rom
+Recomps/
+recomps/
+recomp-build/
+recomp-builds/
+*.recomp
+
+# --- Build outputs and caches ---
+out/
+.cache/
+*.raw
+*.img
+*.iso
+*.qcow2
+*.vhd
+*.efi
+*.tar.zst
+*.tar.xz
+*.pkg.tar.*
+packages/repo/*
+!packages/repo/.gitkeep
+
+# --- Local config and secrets ---
+config/local/*
+!config/local/.gitkeep
+*.key
+*.pem
+*.crt
+.env
+
+# --- Misc ---
+__pycache__/
+*.swp
+.DS_Store
+result
+result-*

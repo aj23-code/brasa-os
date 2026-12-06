@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Brasa
+Description=Brasa boot animation: the coal hexagon with a pulsing core
+ModuleName=script
+
+[script]
+ImageDir=@out@/share/plymouth/themes/brasa
+ScriptFile=@out@/share/plymouth/themes/brasa/brasa.script
