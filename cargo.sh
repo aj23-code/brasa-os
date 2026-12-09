@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run cargo for the ui/ workspace inside the Nix container, e.g.
+# Run cargo for the ui/ workspace inside the Nix container (in the flake's dev
+# shell: Rust plus the libraries the compositor links), e.g.
 #   ./cargo.sh check
 #   ./cargo.sh test
 #   ./cargo.sh run --bin kindling-gallery   (needs a display; use the VM instead)
@@ -20,5 +21,4 @@ exec podman run --rm \
     -e "NIX_CONFIG=experimental-features = nix-command flakes" \
     -e CARGO_HOME=/cargo/home -e CARGO_TARGET_DIR=/cargo/target \
     "$IMAGE" \
-    nix shell --inputs-from path:/work nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#pkg-config nixpkgs#clippy \
-    -c cargo "$@"
+    nix develop path:/work -c cargo "$@"

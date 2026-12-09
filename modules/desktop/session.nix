@@ -1,7 +1,8 @@
-{ pkgs, brasaPkgs, ... }:
-{
-  # Interim desktop until Brasa has its own compositor and shell.
-  # Kept in one module so it can be swapped out without touching the rest.
+{ config, lib, pkgs, brasaPkgs, ... }:
+# Interim desktop until Brasa has its own compositor and shell.
+# Kept in one module so it can be swapped out without touching the rest; a
+# machine with brasa.session = "brasa" gets brasa-session.nix instead.
+lib.mkIf (config.brasa.session == "plasma") {
   services.desktopManager.plasma6.enable = true;
   services.displayManager.sddm = {
     enable = true;

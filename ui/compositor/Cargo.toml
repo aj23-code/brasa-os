@@ -1,0 +1,40 @@
+[package]
+name = "brasa-compositor"
+description = "Brasa's Wayland compositor (Smithay): kiosk and desktop modes, drawn in Kindling's look"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "brasa-compositor"
+path = "src/main.rs"
+
+[dependencies]
+# Colours, radii and type sizes come from Kindling's tokens, so windows match the shell.
+kindling = { path = "../kindling" }
+iced.workspace = true
+bitflags = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+xcursor = "0.3"
+# Title bars are drawn on the CPU into a small texture: shapes with tiny-skia,
+# the title in Inter through cosmic-text (both already in the tree through iced).
+tiny-skia = "0.11"
+cosmic-text = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[dependencies.smithay]
+version = "0.7"
+default-features = false
+features = [
+    "desktop",
+    "wayland_frontend",
+    "backend_winit",
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_libinput",
+    "backend_udev",
+    "backend_session_libseat",
+    "renderer_gl",
+]

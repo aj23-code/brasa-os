@@ -1,0 +1,520 @@
+//! Window management: where windows open, focus, maximise and full screen, and
+//! the two shell modes.
+//!
+//! Desktop mode: floating windows open centred in the area the panels leave free
+//! (cascading if one is already there), with Kindling title bars when the app lets
+//! the compositor draw them. Kiosk mode: every window fills its screen, newest on
+//! top, no title bars; closing one shows the one below.
+
+use std::cell::RefCell;
+
+use smithay::{
+    desktop::{layer_map_for_output, PopupKind, Window, WindowSurfaceType},
+    output::Output,
+    reexports::{
+        wayland_server::Resource,
+        wayland_protocols::xdg::{decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode, shell::server::xdg_toplevel},
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
+    utils::{Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
+    wayland::{
+        compositor::with_states,
+        seat::WaylandFocus,
+        shell::{
+            wlr_layer::{KeyboardInteractivity, Layer},
+            xdg::ToplevelSurface,
+        },
+    },
+};
+
+use crate::{
+    config::ShellMode,
+    decor::{Button, TitleBar},
+    state::Brasa,
+    theme::TITLEBAR_HEIGHT,
+};
+
+/// Per-window state the compositor keeps.
+#[derive(Default)]
+pub struct WindowData {
+    /// The compositor draws this window's title bar.
+    pub ssd: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// Where the window was before it was maximised or made full screen.
+    pub restore: Option<Rectangle<i32, Logical>>,
+    pub title_dirty: bool,
+    /// Title bar button under the pointer, and the one held down.
+    pub hover: Option<Button>,
+    pub pressed: Option<Button>,
+    pub titlebar: Option<TitleBar>,
+    /// The window's shadow, kept so the damage tracker sees the same element.
+    pub shadow: Option<(crate::render::ShadowKey, smithay::backend::renderer::gles::element::PixelShaderElement)>,
+}
+
+impl WindowData {
+    pub fn with<T>(window: &Window, f: impl FnOnce(&mut WindowData) -> T) -> T {
+        let data = window.user_data();
+        data.insert_if_missing(|| RefCell::new(WindowData::default()));
+        f(&mut data.get::<RefCell<WindowData>>().unwrap().borrow_mut())
+    }
+}
+
+pub fn is_maximized(window: &Window) -> bool {
+    WindowData::with(window, |d| d.maximized)
+}
+
+pub fn is_fullscreen(window: &Window) -> bool {
+    WindowData::with(window, |d| d.fullscreen)
+}
+
+pub fn has_titlebar(window: &Window) -> bool {
+    WindowData::with(window, |d| d.ssd && !d.fullscreen)
+}
+
+/// Height the compositor draws above the window's own geometry.
+pub fn top_decoration_height(window: &Window) -> i32 {
+    if has_titlebar(window) { TITLEBAR_HEIGHT } else { 0 }
+}
+
+/// The part of an output that panels (bar, dock) leave free, in global coordinates.
+pub fn usable_area(state: &Brasa, output: &Output) -> Rectangle<i32, Logical> {
+    let output_geo = state.space.output_geometry(output).unwrap_or_default();
+    let mut zone = layer_map_for_output(output).non_exclusive_zone();
+    zone.loc += output_geo.loc;
+    if zone.size.w <= 0 || zone.size.h <= 0 {
+        output_geo
+    } else {
+        zone
+    }
+}
+
+pub fn usable_area_at(state: &Brasa, point: Point<f64, Logical>) -> Option<Rectangle<i32, Logical>> {
+    let output = state
+        .space
+        .outputs()
+        .find(|o| state.space.output_geometry(o).map(|g| g.to_f64().contains(point)).unwrap_or(false))?
+        .clone();
+    Some(usable_area(state, &output))
+}
+
+fn output_for_window(state: &Brasa, window: &Window) -> Option<Output> {
+    state
+        .space
+        .outputs_for_element(window)
+        .into_iter()
+        .next()
+        .or_else(|| state.active_output())
+        .or_else(|| state.space.outputs().next().cloned())
+}
+
+pub fn new_toplevel(state: &mut Brasa, surface: ToplevelSurface) {
+    let window = Window::new_wayland_window(surface.clone());
+    WindowData::with(&window, |_| {});
+    if state.config.mode == ShellMode::Kiosk {
+        if let Some(output) = state.active_output().or_else(|| state.space.outputs().next().cloned()) {
+            let geo = state.space.output_geometry(&output).unwrap_or_default();
+            surface.with_pending_state(|s| {
+                s.states.set(xdg_toplevel::State::Fullscreen);
+                s.size = Some(geo.size);
+                s.fullscreen_output = output.client_outputs(&surface.wl_surface().client().unwrap()).next();
+            });
+            WindowData::with(&window, |d| d.fullscreen = true);
+        }
+    } else {
+        // Tell the app it is tiled on no side, so it draws its normal floating look.
+        surface.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Fullscreen);
+        });
+    }
+    state.unmapped.push(window);
+}
+
+pub fn toplevel_destroyed(state: &mut Brasa, surface: &ToplevelSurface) {
+    state.unmapped.retain(|w| w.toplevel().map(|t| t != surface).unwrap_or(true));
+    let window = state.space.elements().find(|w| w.toplevel() == Some(surface)).cloned();
+    if let Some(window) = window {
+        state.space.unmap_elem(&window);
+    }
+    let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
+    if focused.is_none() || focused.as_ref() == Some(surface.wl_surface()) {
+        focus_top_window(state);
+    }
+    state.queue_redraw_all();
+}
+
+pub fn decoration_changed(_state: &mut Brasa, toplevel: &ToplevelSurface) {
+    let ssd = toplevel.with_pending_state(|s| s.decoration_mode == Some(DecorationMode::ServerSide));
+    // The window may not exist yet (decoration objects can come first); new
+    // windows read the pending mode again when they are mapped.
+    let _ = ssd;
+}
+
+fn read_ssd(window: &Window) -> bool {
+    window
+        .toplevel()
+        .map(|t| t.with_pending_state(|s| s.decoration_mode == Some(DecorationMode::ServerSide)))
+        .unwrap_or(false)
+}
+
+pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
+    // A toplevel that has not been shown yet.
+    if let Some(idx) = state.unmapped.iter().position(|w| w.toplevel().map(|t| t.wl_surface() == surface).unwrap_or(false)) {
+        let window = state.unmapped[idx].clone();
+        let toplevel = window.toplevel().unwrap().clone();
+        if Brasa::toplevel_needs_configure(surface) {
+            WindowData::with(&window, |d| d.ssd = read_ssd(&window));
+            toplevel.send_configure();
+            return;
+        }
+        let has_buffer = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                .map(|s| s.lock().unwrap().buffer().is_some())
+                .unwrap_or(false)
+        });
+        if has_buffer {
+            state.unmapped.remove(idx);
+            WindowData::with(&window, |d| {
+                d.ssd = read_ssd(&window);
+                d.title_dirty = true;
+            });
+            place_window(state, &window);
+            focus_window(state, &window, SERIAL_COUNTER.next_serial());
+        }
+        return;
+    }
+
+    // A shown window whose decoration mode changed.
+    if let Some(window) = state.window_for_surface(surface) {
+        let ssd = read_ssd(&window);
+        let changed = WindowData::with(&window, |d| {
+            let changed = d.ssd != ssd;
+            d.ssd = ssd;
+            if changed {
+                d.title_dirty = true;
+            }
+            changed
+        });
+        if changed && is_maximized(&window) {
+            fit_maximized(state, &window);
+        }
+        return;
+    }
+
+    // Popups need their first configure.
+    if let Some(PopupKind::Xdg(popup)) = state.popups.find_popup(surface) {
+        if !popup.is_initial_configure_sent() {
+            let _ = popup.send_configure();
+        }
+        return;
+    }
+
+    // Panels: lay them out, configure them, and give keyboard focus to one that asks.
+    if let Some(output) = state.output_for_layer(surface) {
+        let first = Brasa::layer_needs_configure(surface);
+        let mut map = layer_map_for_output(&output);
+        map.arrange();
+        let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned();
+        drop(map);
+        if let Some(layer) = layer {
+            if first {
+                layer.layer_surface().send_configure();
+            }
+            let wants_focus = layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                && matches!(layer.layer(), Layer::Top | Layer::Overlay);
+            if wants_focus && state.layer_focus.as_ref() != Some(surface) {
+                state.layer_focus = Some(surface.clone());
+                if let Some(keyboard) = state.seat.get_keyboard() {
+                    keyboard.set_focus(state, Some(surface.clone()), SERIAL_COUNTER.next_serial());
+                }
+            } else if !wants_focus && state.layer_focus.as_ref() == Some(surface) {
+                state.layer_focus = None;
+                focus_top_window(state);
+            }
+        }
+        layers_changed(state, &output);
+    }
+}
+
+/// Open a window: centred in the free area of the screen under the pointer,
+/// stepping down and right if another window already sits there.
+fn place_window(state: &mut Brasa, window: &Window) {
+    let Some(output) = state.active_output().or_else(|| state.space.outputs().next().cloned()) else {
+        state.space.map_element(window.clone(), (0, 0), true);
+        return;
+    };
+    if is_fullscreen(window) {
+        let geo = state.space.output_geometry(&output).unwrap_or_default();
+        state.space.map_element(window.clone(), geo.loc, true);
+        return;
+    }
+    let area = usable_area(state, &output);
+    let mut size = window.geometry().size;
+    let top = top_decoration_height(window);
+    // Too big for the free area: ask the app to fit (it may refuse; then it
+    // starts at the area's corner).
+    let fit = Size::<i32, Logical>::from((size.w.min(area.size.w), size.h.min(area.size.h - top)));
+    if fit != size {
+        let toplevel = window.toplevel().unwrap();
+        toplevel.with_pending_state(|s| s.size = Some(fit));
+        toplevel.send_pending_configure();
+        size = fit;
+    }
+    let mut loc = Point::<i32, Logical>::from((
+        area.loc.x + (area.size.w - size.w) / 2,
+        area.loc.y + top + (area.size.h - size.h - top) / 2,
+    ));
+    let start = loc;
+    for _ in 0..12 {
+        let taken = state.space.elements().any(|w| state.space.element_location(w) == Some(loc));
+        if !taken {
+            break;
+        }
+        loc += Point::from((32, 32));
+        // Cascading off the bottom or right: start again from the top left.
+        if loc.x + size.w > area.loc.x + area.size.w || loc.y + size.h > area.loc.y + area.size.h {
+            loc = Point::from((area.loc.x + (loc.x - start.x) % 96 + 16, area.loc.y + top + 16));
+        }
+    }
+    loc.x = loc.x.max(area.loc.x);
+    loc.y = loc.y.max(area.loc.y + top);
+    state.space.map_element(window.clone(), loc, true);
+}
+
+pub fn focus_window(state: &mut Brasa, window: &Window, serial: Serial) {
+    state.space.raise_element(window, true);
+    if state.layer_focus.is_some() {
+        return;
+    }
+    if let (Some(keyboard), Some(surface)) = (state.seat.get_keyboard(), window.wl_surface()) {
+        keyboard.set_focus(state, Some(surface.into_owned()), serial);
+    }
+    state.queue_redraw_all();
+}
+
+/// Focus the top window (after one closed, or a panel let go of the keyboard).
+pub fn focus_top_window(state: &mut Brasa) {
+    if let Some(layer) = state.layer_focus.clone() {
+        if let Some(keyboard) = state.seat.get_keyboard() {
+            keyboard.set_focus(state, Some(layer), SERIAL_COUNTER.next_serial());
+        }
+        return;
+    }
+    let top = state.space.elements().last().cloned();
+    match top {
+        Some(window) => focus_window(state, &window, SERIAL_COUNTER.next_serial()),
+        None => {
+            if let Some(keyboard) = state.seat.get_keyboard() {
+                keyboard.set_focus(state, None, SERIAL_COUNTER.next_serial());
+            }
+        }
+    }
+}
+
+/// Mark the window holding keyboard focus as active (apps draw it brighter, and
+/// its title bar gets the focused colours).
+pub fn update_activation(state: &mut Brasa, focused: Option<WlSurface>) {
+    for window in state.space.elements().chain(state.unmapped.iter()) {
+        let active = match (&focused, window.toplevel()) {
+            (Some(f), Some(t)) => {
+                let mut root = f.clone();
+                while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+                    root = parent;
+                }
+                t.wl_surface() == &root || popup_belongs_to(&root, t.wl_surface())
+            }
+            _ => false,
+        };
+        if window.set_activated(active) {
+            WindowData::with(window, |d| d.title_dirty = true);
+            if let Some(t) = window.toplevel() {
+                if t.is_initial_configure_sent() {
+                    t.send_pending_configure();
+                }
+            }
+        }
+    }
+    state.queue_redraw_all();
+}
+
+fn popup_belongs_to(surface: &WlSurface, toplevel: &WlSurface) -> bool {
+    smithay::desktop::PopupManager::popups_for_surface(toplevel).any(|(p, _)| p.wl_surface() == surface)
+}
+
+pub fn set_maximized(state: &mut Brasa, window: &Window, maximize: bool) {
+    if state.config.mode == ShellMode::Kiosk || is_fullscreen(window) {
+        window.toplevel().unwrap().send_configure();
+        return;
+    }
+    if maximize == is_maximized(window) {
+        window.toplevel().unwrap().send_configure();
+        return;
+    }
+    if maximize {
+        let current = state.space.element_geometry(window);
+        WindowData::with(window, |d| {
+            d.maximized = true;
+            d.restore = current;
+            d.title_dirty = true;
+        });
+        fit_maximized(state, window);
+    } else {
+        let restore = WindowData::with(window, |d| {
+            d.maximized = false;
+            d.title_dirty = true;
+            d.restore.take()
+        });
+        let toplevel = window.toplevel().unwrap();
+        toplevel.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Maximized);
+            s.size = restore.map(|r| r.size);
+        });
+        toplevel.send_pending_configure();
+        if let Some(r) = restore {
+            state.space.map_element(window.clone(), r.loc, true);
+        }
+    }
+    state.queue_redraw_all();
+}
+
+/// Size a maximised window to the free area of its screen, below its title bar.
+fn fit_maximized(state: &mut Brasa, window: &Window) {
+    let Some(output) = output_for_window(state, window) else { return };
+    let area = usable_area(state, &output);
+    let top = top_decoration_height(window);
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|s| {
+        s.states.set(xdg_toplevel::State::Maximized);
+        s.size = Some(Size::from((area.size.w, area.size.h - top)));
+    });
+    toplevel.send_pending_configure();
+    state.space.map_element(window.clone(), (area.loc.x, area.loc.y + top), true);
+}
+
+/// Dragging a maximised window by its title bar: restore its size and keep the
+/// pointer at the same spot across the title bar.
+pub fn unmaximize_under_pointer(state: &mut Brasa, window: &Window, pointer: Point<f64, Logical>) {
+    let Some(geo) = state.space.element_geometry(window) else { return };
+    let restore = WindowData::with(window, |d| d.restore);
+    set_maximized(state, window, false);
+    if let Some(r) = restore {
+        let ratio = ((pointer.x - geo.loc.x as f64) / geo.size.w.max(1) as f64).clamp(0.0, 1.0);
+        let x = pointer.x - r.size.w as f64 * ratio;
+        state.space.map_element(window.clone(), (x as i32, geo.loc.y), true);
+    }
+}
+
+pub fn set_fullscreen(state: &mut Brasa, window: &Window, fullscreen: bool, output: Option<Output>) {
+    let toplevel = window.toplevel().unwrap().clone();
+    if state.config.mode == ShellMode::Kiosk {
+        toplevel.send_configure();
+        return;
+    }
+    if fullscreen {
+        let Some(output) = output.or_else(|| output_for_window(state, window)) else { return };
+        let geo = state.space.output_geometry(&output).unwrap_or_default();
+        let current = state.space.element_geometry(window);
+        WindowData::with(window, |d| {
+            if !d.maximized {
+                d.restore = current;
+            }
+            d.fullscreen = true;
+        });
+        toplevel.with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Fullscreen);
+            s.size = Some(geo.size);
+            s.fullscreen_output = toplevel.wl_surface().client().and_then(|c| output.client_outputs(&c).next());
+        });
+        toplevel.send_pending_configure();
+        state.space.map_element(window.clone(), geo.loc, true);
+    } else {
+        let (restore, maximized) = WindowData::with(window, |d| {
+            d.fullscreen = false;
+            d.title_dirty = true;
+            (d.restore, d.maximized)
+        });
+        toplevel.with_pending_state(|s| {
+            s.states.unset(xdg_toplevel::State::Fullscreen);
+            s.fullscreen_output = None;
+            s.size = if maximized { None } else { restore.map(|r| r.size) };
+        });
+        if maximized {
+            fit_maximized(state, window);
+        } else {
+            toplevel.send_pending_configure();
+            if let Some(r) = restore {
+                state.space.map_element(window.clone(), r.loc, true);
+            }
+        }
+    }
+    state.queue_redraw_all();
+}
+
+/// Panels on an output changed: refit maximised and kiosk windows to the new
+/// free area.
+pub fn layers_changed(state: &mut Brasa, output: &Output) {
+    layer_map_for_output(output).arrange();
+    let windows: Vec<Window> = state.space.elements().cloned().collect();
+    for window in windows {
+        if !state.space.outputs_for_element(&window).contains(output) {
+            continue;
+        }
+        if is_maximized(&window) && !is_fullscreen(&window) {
+            let area = usable_area(state, output);
+            let top = top_decoration_height(&window);
+            let want = Size::from((area.size.w, area.size.h - top));
+            let current = window.toplevel().unwrap().with_pending_state(|s| s.size);
+            if current != Some(want) {
+                fit_maximized(state, &window);
+            }
+        }
+    }
+    state.queue_redraw(output);
+}
+
+/// An output appeared, changed mode or went away: keep every window reachable
+/// and refit full-screen ones.
+pub fn outputs_changed(state: &mut Brasa) {
+    let outputs: Vec<Output> = state.space.outputs().cloned().collect();
+    for output in &outputs {
+        layer_map_for_output(output).arrange();
+    }
+    let Some(first) = outputs.first().cloned() else { return };
+    let windows: Vec<Window> = state.space.elements().cloned().collect();
+    for window in windows {
+        if state.space.outputs_for_element(&window).is_empty() {
+            let area = usable_area(state, &first);
+            state.space.map_element(window.clone(), (area.loc.x + 40, area.loc.y + 40 + top_decoration_height(&window)), false);
+        }
+        if is_fullscreen(&window) {
+            if let Some(output) = output_for_window(state, &window) {
+                let geo = state.space.output_geometry(&output).unwrap_or_default();
+                let toplevel = window.toplevel().unwrap();
+                toplevel.with_pending_state(|s| s.size = Some(geo.size));
+                toplevel.send_pending_configure();
+                state.space.map_element(window.clone(), geo.loc, false);
+            }
+        } else if is_maximized(&window) {
+            fit_maximized(state, &window);
+        }
+    }
+    state.queue_redraw_all();
+}
+
+/// Close the focused window (asks the app; it may show a save prompt).
+pub fn close_focused(state: &mut Brasa) {
+    let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
+    if let Some(window) = focused.and_then(|f| state.window_for_surface(&f)) {
+        window.toplevel().unwrap().send_close();
+    }
+}
+
+/// Bring the next window to the front (Super+Tab), the bottom one first.
+pub fn cycle_windows(state: &mut Brasa) {
+    let bottom = state.space.elements().next().cloned();
+    if let Some(window) = bottom {
+        focus_window(state, &window, SERIAL_COUNTER.next_serial());
+    }
+}

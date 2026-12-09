@@ -4,7 +4,7 @@ A personal gaming OS family on NixOS. The Arch/mkosi prototype has been removed.
 
 Design doc: https://claude.ai/artifact/SJYxMwU6tfmhRbZJnBw8mc
 
-Next: replacing Plasma with Brasa's own compositor and Kindling shell. The plan, with what Plasma still does for us and the order to replace it, is in [docs/replacing-plasma.md](docs/replacing-plasma.md).
+Next: replacing Plasma with Brasa's own compositor and Kindling shell. The plan, with what Plasma still does for us and the order to replace it, is in [docs/replacing-plasma.md](docs/replacing-plasma.md). The compositor's first version runs in the test VM (`BRASA_VM_HOST=desktop-brasa ./vm.sh start`, see "Brasa compositor" below).
 
 ## Direction
 
@@ -26,12 +26,14 @@ modules/desktop/          the Brasa desktop OS, shared by Blaze and Forge:
   base.nix                user, NetworkManager, graphics, Avahi, PipeWire, locale
   boot.nix                boot animation (Brasa only), quiet boot, hidden boot menu
   session.nix             interim desktop session (KDE Plasma on Wayland); replaced by our own shell later
+  brasa-session.nix       brasa.session = "brasa": Brasa's own compositor instead of Plasma (greetd login for now)
   ssh.nix                 optional key-only SSH (brasa.ssh.enable, off by default)
   gaming.nix              brasa.gaming.enable: Steam, Gamescope (HDR, VRR), GameMode, MangoHud
   dev.nix                 brasa.dev.enable: developer tools (starting set)
 modules/hardware/amd.nix  RDNA 4 / Ryzen: latest kernel, amdgpu in initrd, firmware, microcode
 modules/vm-test.nix       test VM only: VM sizing, test password, autologin, Kindling test panels
 hosts/desktop/            the plain desktop (no gaming, no dev tools): what the shell is designed and tested on
+hosts/desktop-brasa/      the plain desktop on Brasa's own compositor instead of Plasma (test VM)
 hosts/blaze/              Blaze: desktop + gaming + AMD
 hosts/installer/          the installer ISO: boots straight into the installer on cage (no Plasma)
 hosts/*/hardware.nix      PLACEHOLDER filesystems; replace Blaze's on the real machine
@@ -50,9 +52,11 @@ ui/kindling/              Kindling, the shared UI library: colour and glass toke
                           widgets, logo
 ui/kindling/icons/phosphor/  vendored Phosphor icons (MIT, LICENSE inside): regular, bold, fill
 ui/installer/             the Brasa installer: screens, disk probing, install plans, alongside safety checks (tested)
+ui/compositor/            brasa-compositor, Brasa's Wayland compositor (Smithay): kiosk and desktop modes, Kindling title bars,
+                          shadows, rounded corners and wallpaper; DRM/libinput or nested (see "Brasa compositor" below)
 ui/panel-test/            throwaway test: menu bar + dock as layer-shell panels (pill for Spark kept), and kindling-gallery,
                           a window showing every component in both themes (VM only)
-pkgs/brasa-ui.nix         builds the ui/ workspace: installer, test panel, gallery (bundles Inter and Space Grotesk)
+pkgs/brasa-ui.nix         builds the ui/ workspace: installer, compositor, test panel, gallery (bundles Inter and Space Grotesk)
 nix.sh                    runs nix in a Podman container (nothing installed on this machine)
 cargo.sh                  runs cargo for ui/ in the container; build output in the Podman volume brasa-cargo
 vm.sh                     boots a test VM (plain desktop by default, BRASA_VM_HOST=blaze for Blaze) with VNC and screenshots
@@ -89,7 +93,26 @@ For quick checks while editing, `cargo.sh` runs cargo in the Nix container; its 
 ./cargo.sh test
 ```
 
+`cargo.sh` runs in the flake's dev shell (`devShells.default`), which adds the system libraries the compositor links (udev, libinput, libseat, GBM, DRM).
+
 Known pin: `ui/Cargo.lock` holds `winit-core` and `winit-common` at `0.31.0-beta.2`, because `iced_layershell` 0.17.1 does not build against beta.4 (a new key-code variant). Drop the pin (`cargo update`) once `iced_layershell` supports it.
+
+## Brasa compositor
+
+`brasa-compositor` (`ui/compositor`) is Brasa's own Wayland compositor, built on Smithay, the first step in replacing Plasma (plan: [docs/replacing-plasma.md](docs/replacing-plasma.md)). It is one compositor for every edition with two modes: **desktop** (Blaze, Forge: floating windows with Kindling title bars) and **kiosk** (`--kiosk`: every window fills the screen; meant for the installer and Spark). The bar, dock and other shell pieces stay separate Kindling programs drawn as layer-shell panels.
+
+```bash
+BRASA_VM_HOST=desktop-brasa ./vm.sh start   # boots straight into the Brasa session: test bar, dock and a terminal
+./vm.sh log | grep brasa-compositor         # its log (the VM copies the journal to the serial console)
+```
+
+Its look comes from Kindling's tokens, so it follows the same palette as the panels and apps: `KINDLING_MODE=dark|light` (the session sets it from `brasa.compositor.theme`), the Brasa wallpaper package (`BRASA_WALLPAPER`, a folder in KDE layout or one image), rounded windows with soft shadows and no outlines, and title bars in the panel colour with Inter titles and round buttons for apps that let the compositor draw them (the Kindling apps, foot, Qt apps). Apps that draw their own (Firefox, GTK) keep theirs and get the rounded corners and shadow when they draw no shadow of their own.
+
+Shortcuts (Super is the Windows key): Super+Enter terminal (`BRASA_TERMINAL`, default foot), Super+Q or Alt+F4 close, Super+Tab next window, Super+Up/Down maximise/restore, Super+F full screen, Super+drag move, Super+right-drag resize, Ctrl+Alt+F1..F12 consoles, Ctrl+Alt+Backspace quit (ends the session). Kiosk mode keeps only the last two. Title bars: drag to move, double-click to maximise; window edges resize.
+
+`brasa-compositor --nested` runs it in a window on another desktop, for trying changes without the VM (untested so far). X11 apps run through xwayland-satellite when it is installed (the session installs it).
+
+Known gaps (next steps in the plan): no background blur for glass panels yet (the panels' tint alone), no minimise (needs the dock to know windows: foreign-toplevel), no screen sharing, session lock, input-method or output-configuration protocols, no app menus in the bar, a single GPU, integer scale only (2x above about 180 dpi). In the VM the compositor draws everything in software and composes every frame in full; Kindling panels there use iced's CPU renderer (see CHANGELOG), so the dock's clear shelf shows as a dark box in the VM only. Not yet run on real hardware.
 
 ## Installer test
 

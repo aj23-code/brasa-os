@@ -28,13 +28,36 @@
 
     # Test login so the desktop can be tried; real installs have no default password.
     users.users.${config.brasa.user}.initialPassword = "brasa";
-    services.displayManager.autoLogin = {
+    services.displayManager.autoLogin = lib.mkIf (config.brasa.session == "plasma") {
       enable = true;
       user = config.brasa.user;
     };
+    # The Brasa session logs in straight away too, then starts the test bar and
+    # dock and a terminal.
+    services.greetd.settings.initial_session = lib.mkIf (config.brasa.session == "brasa") {
+      user = config.brasa.user;
+      command = "brasa-session";
+    };
+    # Show the journal on the serial console (./vm.sh log) to debug the session.
+    services.journald.settings.Journal = lib.mkIf (config.brasa.session == "brasa") {
+      ForwardToConsole = true;
+      TTYPath = "/dev/ttyS0";
+      MaxLevelConsole = "info";
+    };
+    # The VM has no GPU: wgpu on its software Vulkan (lavapipe) draws Kindling's
+    # panels half-finished under load (its OpenGL path is worse), so iced apps use
+    # iced's CPU renderer here. It has no transparency: the dock's clear shelf
+    # shows as a dark box in this VM only.
+    environment.sessionVariables.ICED_BACKEND = lib.mkIf (config.brasa.session == "brasa") "tiny-skia";
+    brasa.compositor.startup = [
+      "kindling-panel-test bar"
+      "kindling-panel-test dock"
+      "foot"
+    ];
 
-    # Kindling test panels: the menu bar, the dock (above Plasma's own panel) and
-    # the component gallery.
+    # Kindling test panels on Plasma: the menu bar, the dock (above Plasma's own
+    # panel) and the component gallery. (Plasma reads these; the Brasa session
+    # starts brasa.compositor.startup instead.)
     environment.systemPackages = [ brasaPkgs.brasa-ui ];
     environment.etc = {
       "xdg/autostart/kindling-bar.desktop".text = ''

@@ -34,6 +34,13 @@
         modules = [ ./modules/desktop ./hosts/${host} ];
       };
     in {
+      # What ./cargo.sh builds the ui/ workspace with: the Rust toolchain plus the
+      # system libraries the compositor links (udev, libinput, libseat, GBM, DRM).
+      devShells.${system}.default = pkgs.mkShell {
+        nativeBuildInputs = with pkgs; [ cargo rustc gcc pkg-config clippy ];
+        buildInputs = with pkgs; [ udev libinput seatd libgbm libdrm libxkbcommon wayland ];
+      };
+
       packages.${system} = {
         brasa-ui = pkgs.callPackage ./pkgs/brasa-ui.nix { };
         brasa-wallpapers = pkgs.callPackage ./pkgs/brasa-wallpapers.nix { };
@@ -43,6 +50,9 @@
         # The plain desktop (test VM) and the machines built on it.
         desktop = mkHost "desktop";
         blaze = mkHost "blaze";
+        # The plain desktop on Brasa's own compositor instead of Plasma (test VM:
+        # BRASA_VM_HOST=desktop-brasa ./vm.sh start).
+        desktop-brasa = mkHost "desktop-brasa";
 
         # The installer ISO, and a test variant that installs by itself onto the
         # test VM's disk (serial brasa-test-disk) and nowhere else.

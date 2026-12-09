@@ -1,0 +1,656 @@
+//! What goes on screen, front to back: pointer, overlay panels, top panels (the
+//! bar and dock, hidden under a full-screen window), windows with their title
+//! bars and shadows, bottom and background panels, the wallpaper, and Kindling's
+//! base colour behind it all.
+
+use std::{collections::HashMap, path::{Path, PathBuf}};
+
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            element::{
+                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                solid::SolidColorRenderElement,
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                AsRenderElements, Element, Id, Kind, RenderElement, UnderlyingStorage,
+            },
+            gles::{
+                element::PixelShaderElement, ffi, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram,
+                Uniform, UniformName, UniformType,
+            },
+            utils::CommitCounter,
+            Frame,
+        },
+    },
+    desktop::{layer_map_for_output, PopupManager, Space, Window},
+    input::pointer::CursorImageStatus,
+    output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    render_elements,
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    wayland::{compositor::with_states, shell::wlr_layer::Layer},
+};
+
+use crate::{
+    cursor::Cursors,
+    decor::BarKey,
+    shell::{self, WindowData},
+    state::Brasa,
+    theme::{premul, Theme, SHADOW_OFFSET_Y, SHADOW_RADIUS, TITLEBAR_HEIGHT},
+};
+
+render_elements! {
+    pub OutputElement<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Clipped=ClippedSurface,
+    Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Shader=PixelShaderElement,
+    Solid=SolidColorRenderElement,
+}
+
+/// A full-screen element in the base colour with a new identity each time, so
+/// the damage tracker redraws the whole frame.
+pub fn full_damage_backdrop(output: &Output, color: [f32; 4]) -> OutputElement {
+    let size = output.current_mode().map(|m| output.current_transform().transform_size(m.size)).unwrap_or_default();
+    OutputElement::Solid(SolidColorRenderElement::new(Id::new(), Rectangle::from_size(size), CommitCounter::default(), color, Kind::Unspecified))
+}
+
+// ---- Shaders ----
+
+/// Soft shadow around a rounded rectangle, cut out under the window itself so
+/// translucent windows don't look smudged.
+const SHADOW_SHADER: &str = r#"
+precision highp float;
+uniform float alpha;
+uniform vec2 size;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform vec4 shadow_rect;
+uniform vec4 window_rect;
+uniform float corner;
+uniform float blur;
+uniform vec4 shadow_color;
+
+float rounded_box(vec2 p, vec4 rect, float r) {
+    vec2 half_size = rect.zw * 0.5;
+    vec2 q = abs(p - rect.xy - half_size) - half_size + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void main() {
+    vec2 p = v_coords * size;
+    float d = rounded_box(p, shadow_rect, corner);
+    float a = 1.0 - smoothstep(-blur * 0.35, blur, d);
+    a = a * a;
+    // Nothing under the window itself.
+    float inside = rounded_box(p, window_rect, corner);
+    a *= smoothstep(-1.0, 0.5, inside);
+    gl_FragColor = shadow_color * a * alpha;
+}
+"#;
+
+/// The default texture shader plus rounded-corner clipping, for window contents.
+const CLIP_SHADER: &str = r#"
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+// The window's rectangle in framebuffer pixels, and its corner radii
+// (x: low-x low-y, y: high-x low-y, z: high-x high-y, w: low-x high-y).
+uniform vec4 clip_rect;
+uniform vec4 clip_radii;
+
+float corner_mask(vec2 p) {
+    vec2 lo = clip_rect.xy;
+    vec2 hi = clip_rect.xy + clip_rect.zw;
+    float r = 0.0;
+    vec2 c = vec2(0.0);
+    if (p.x < lo.x + clip_radii.x && p.y < lo.y + clip_radii.x) { r = clip_radii.x; c = lo + vec2(r); }
+    else if (p.x > hi.x - clip_radii.y && p.y < lo.y + clip_radii.y) { r = clip_radii.y; c = vec2(hi.x - r, lo.y + r); }
+    else if (p.x > hi.x - clip_radii.z && p.y > hi.y - clip_radii.z) { r = clip_radii.z; c = hi - vec2(r); }
+    else if (p.x < lo.x + clip_radii.w && p.y > hi.y - clip_radii.w) { r = clip_radii.w; c = vec2(lo.x + r, hi.y - r); }
+    if (r <= 0.0) { return 1.0; }
+    float d = length(p - c) - r;
+    return 1.0 - smoothstep(-0.5, 0.5, d);
+}
+
+void main() {
+    vec4 color = texture2D(tex, v_coords);
+#if defined(NO_ALPHA)
+    color = vec4(color.rgb, 1.0);
+#endif
+    color = color * alpha * corner_mask(gl_FragCoord.xy);
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0)
+        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+    gl_FragColor = color;
+}
+"#;
+
+#[derive(Clone)]
+pub struct Shaders {
+    shadow: GlesPixelProgram,
+    clip: GlesTexProgram,
+}
+
+impl Shaders {
+    pub fn compile(renderer: &mut GlesRenderer) -> Result<Shaders, GlesError> {
+        let shadow = renderer.compile_custom_pixel_shader(
+            SHADOW_SHADER,
+            &[
+                UniformName::new("shadow_rect", UniformType::_4f),
+                UniformName::new("window_rect", UniformType::_4f),
+                UniformName::new("corner", UniformType::_1f),
+                UniformName::new("blur", UniformType::_1f),
+                UniformName::new("shadow_color", UniformType::_4f),
+            ],
+        )?;
+        let clip = renderer.compile_custom_texture_shader(
+            CLIP_SHADER,
+            &[UniformName::new("clip_rect", UniformType::_4f), UniformName::new("clip_radii", UniformType::_4f)],
+        )?;
+        Ok(Shaders { shadow, clip })
+    }
+
+    /// The shaders for a renderer, compiled on first use.
+    pub fn get(renderer: &mut GlesRenderer) -> Option<Shaders> {
+        if let Some(s) = renderer.egl_context().user_data().get::<Shaders>() {
+            return Some(s.clone());
+        }
+        match Shaders::compile(renderer) {
+            Ok(s) => {
+                renderer.egl_context().user_data().insert_if_missing(|| s.clone());
+                Some(s)
+            }
+            Err(err) => {
+                tracing::warn!("could not compile shaders ({err}); drawing without shadows or rounded corners");
+                None
+            }
+        }
+    }
+}
+
+/// A window surface drawn with its corners rounded off.
+#[derive(Debug)]
+pub struct ClippedSurface {
+    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    program: GlesTexProgram,
+    /// Window rectangle in output physical px, and corner radii (tl, tr, br, bl).
+    rect: Rectangle<i32, Physical>,
+    radii: [f32; 4],
+    output_size: Size<i32, Physical>,
+}
+
+impl Element for ClippedSurface {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> smithay::backend::renderer::utils::DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> smithay::backend::renderer::utils::OpaqueRegions<i32, Physical> {
+        // Rounded corners let the background show through, so nothing here is
+        // fully opaque (keeps the damage tracker from skipping what's behind).
+        Default::default()
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for ClippedSurface {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let transform = frame.transformation();
+        let [tl, tr, br, bl] = self.radii;
+        // Map the window rectangle and its corners into framebuffer pixels
+        // (gl_FragCoord), following the output's transform.
+        // Radii are listed for the framebuffer's corners: low-x/low-y, high-x/low-y,
+        // high-x/high-y, low-x/high-y. Rotated screens get square corners for now.
+        let radii = match transform {
+            Transform::Normal => [tl, tr, br, bl],
+            Transform::Flipped => [tr, tl, bl, br],
+            Transform::_180 => [br, bl, tl, tr],
+            Transform::Flipped180 => [bl, br, tr, tl],
+            _ => [0.0; 4],
+        };
+        let rect = transform.transform_rect_in(self.rect, &self.output_size);
+        let uniforms = vec![
+            Uniform::new("clip_rect", (rect.loc.x as f32, rect.loc.y as f32, rect.size.w as f32, rect.size.h as f32)),
+            Uniform::new("clip_radii", (radii[0], radii[1], radii[2], radii[3])),
+        ];
+        frame.override_default_tex_program(self.program.clone(), uniforms);
+        let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
+        frame.clear_tex_program_override();
+        result
+    }
+
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        self.inner.underlying_storage(renderer)
+    }
+}
+
+// ---- Wallpaper ----
+
+/// A decoded wallpaper image and its size in pixels.
+type LoadedImage = (MemoryRenderBuffer, Size<i32, Logical>);
+
+/// The wallpaper: a KDE-style package folder (contents/images for light,
+/// contents/images_dark for dark, one image per screen shape) or one image.
+/// The image closest to the screen's shape is scaled to cover it.
+pub struct Wallpaper {
+    source: Option<PathBuf>,
+    dark: bool,
+    loaded: HashMap<PathBuf, Option<LoadedImage>>,
+}
+
+impl Wallpaper {
+    pub fn new(source: Option<PathBuf>, dark: bool) -> Self {
+        Wallpaper { source, dark, loaded: HashMap::new() }
+    }
+
+    fn pick(&self, screen: Size<i32, Physical>) -> Option<PathBuf> {
+        let source = self.source.as_ref()?;
+        if source.is_file() {
+            return Some(source.clone());
+        }
+        let dirs = if self.dark { ["contents/images_dark", "contents/images"] } else { ["contents/images", "contents/images_dark"] };
+        let want = screen.w as f64 / screen.h.max(1) as f64;
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(source.join(dir)) else { continue };
+            let mut best: Option<(f64, i64, PathBuf)> = None;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some((w, h)) = size_from_name(&path) else { continue };
+                // Closest shape first, then the smallest image still at least as
+                // big as the screen (or the biggest there is).
+                let shape = (w as f64 / h as f64 - want).abs();
+                let big_enough = w >= screen.w && h >= screen.h;
+                let rank = if big_enough { (w * h) as i64 } else { i64::MAX / 2 - (w * h) as i64 };
+                if best.as_ref().map(|(s, r, _)| shape < *s - 1e-3 || ((shape - *s).abs() < 1e-3 && rank < *r)).unwrap_or(true) {
+                    best = Some((shape, rank, path));
+                }
+            }
+            if let Some((_, _, path)) = best {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    fn load(path: &Path) -> Option<(MemoryRenderBuffer, Size<i32, Logical>)> {
+        let image = match image::open(path) {
+            Ok(i) => i.into_rgba8(),
+            Err(err) => {
+                tracing::warn!(?path, "could not load wallpaper: {err}");
+                return None;
+            }
+        };
+        let size = Size::from((image.width() as i32, image.height() as i32));
+        let buffer = MemoryRenderBuffer::from_slice(image.as_raw(), Fourcc::Abgr8888, size.to_buffer(1, Transform::Normal), 1, Transform::Normal, None);
+        Some((buffer, Size::from((size.w, size.h))))
+    }
+
+    /// The wallpaper image for a screen size (loaded once, then kept).
+    pub fn for_screen(&mut self, screen: Size<i32, Physical>) -> Option<(MemoryRenderBuffer, Size<i32, Logical>)> {
+        let path = self.pick(screen)?;
+        self.loaded.entry(path.clone()).or_insert_with(|| Wallpaper::load(&path)).clone()
+    }
+}
+
+fn size_from_name(path: &Path) -> Option<(i32, i32)> {
+    let stem = path.file_stem()?.to_str()?;
+    let (w, h) = stem.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// The source rectangle that crops an image to cover a screen of another shape.
+pub fn cover_crop(image: Size<i32, Logical>, screen: Size<i32, Physical>) -> Rectangle<f64, Logical> {
+    let (iw, ih) = (image.w as f64, image.h as f64);
+    let want = screen.w as f64 / screen.h.max(1) as f64;
+    if iw / ih > want {
+        let w = ih * want;
+        Rectangle::new(Point::from(((iw - w) / 2.0, 0.0)), Size::from((w, ih)))
+    } else {
+        let h = iw / want;
+        Rectangle::new(Point::from((0.0, (ih - h) / 2.0)), Size::from((iw, h)))
+    }
+}
+
+// ---- Scene ----
+
+/// Paint title bars that changed. Runs before drawing, while the state can be
+/// changed (drawing itself only reads it).
+pub fn prepare(state: &mut Brasa, output: &Output) {
+    let scale = output.current_scale().integer_scale();
+    let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
+    let windows: Vec<Window> = state.space.elements().cloned().collect();
+    for window in windows {
+        if !shell::has_titlebar(&window) {
+            continue;
+        }
+        let title = window
+            .toplevel()
+            .map(|t| {
+                with_states(t.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .and_then(|d| d.lock().unwrap().title.clone())
+                })
+                .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let active = window
+            .toplevel()
+            .map(|t| {
+                focused.as_ref() == Some(t.wl_surface())
+                    || t.with_pending_state(|s| s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated))
+            })
+            .unwrap_or(false);
+        let key = WindowData::with(&window, |d| BarKey {
+            title,
+            width: window.geometry().size.w,
+            scale,
+            active,
+            maximized: d.maximized,
+            hover: d.hover,
+            pressed: d.pressed,
+        });
+        let needs = WindowData::with(&window, |d| d.title_dirty || d.titlebar.as_ref().map(|t| t.key != key).unwrap_or(true));
+        if needs {
+            let buffer = state.painter.paint(&state.theme, &key);
+            WindowData::with(&window, |d| {
+                d.titlebar = Some(crate::decor::TitleBar { key, buffer });
+                d.title_dirty = false;
+            });
+        }
+    }
+}
+
+/// What the renderer needs from the state, borrowed apart from the backend.
+pub struct Scene<'a> {
+    pub space: &'a Space<Window>,
+    pub theme: &'a Theme,
+    pub wallpaper: &'a mut Wallpaper,
+    pub cursors: &'a mut Cursors,
+    pub cursor_status: &'a CursorImageStatus,
+    pub pointer: Point<f64, Logical>,
+    pub dnd_icon: Option<&'a WlSurface>,
+    pub time: std::time::Duration,
+    pub show_cursor: bool,
+}
+
+pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, output: &Output) -> Vec<OutputElement> {
+    let mut elements: Vec<OutputElement> = Vec::new();
+    let Some(output_geo) = scene.space.output_geometry(output) else { return elements };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let output_size = output.current_mode().map(|m| output.current_transform().transform_size(m.size)).unwrap_or_default();
+    let shaders = Shaders::get(renderer);
+
+    // Pointer.
+    if scene.show_cursor && output_geo.to_f64().contains(scene.pointer) {
+        let pos = scene.pointer - output_geo.loc.to_f64();
+        match scene.cursor_status {
+            CursorImageStatus::Hidden => {}
+            CursorImageStatus::Named(icon) => {
+                let (buffer, hotspot) = scene.cursors.get(*icon, output.current_scale().integer_scale() as u32, scene.time);
+                let loc = (pos - hotspot.to_f64()).to_physical(scale);
+                if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, loc, &buffer, None, None, None, Kind::Cursor) {
+                    elements.push(OutputElement::Memory(e));
+                }
+            }
+            CursorImageStatus::Surface(surface) => {
+                let hotspot = with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<smithay::input::pointer::CursorImageSurfaceData>()
+                        .map(|d| d.lock().unwrap().hotspot)
+                        .unwrap_or_default()
+                });
+                let loc = (pos - hotspot.to_f64()).to_physical(scale).to_i32_round();
+                elements.extend(
+                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, surface, loc, scale, 1.0, Kind::Cursor)
+                        .into_iter()
+                        .map(OutputElement::Surface),
+                );
+            }
+        }
+        if let Some(icon) = scene.dnd_icon {
+            let loc = pos.to_physical(scale).to_i32_round();
+            elements.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, icon, loc, scale, 1.0, Kind::Unspecified)
+                    .into_iter()
+                    .map(OutputElement::Surface),
+            );
+        }
+    }
+
+    let map = layer_map_for_output(output);
+    let layer_elements = |renderer: &mut GlesRenderer, layer: Layer| -> Vec<OutputElement> {
+        let mut out = Vec::new();
+        for surface in map.layers_on(layer).rev() {
+            let Some(geo) = map.layer_geometry(surface) else { continue };
+            let loc = geo.loc.to_physical_precise_round(scale);
+            out.extend(
+                AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(surface, renderer, loc, scale, 1.0)
+                    .into_iter()
+                    .map(OutputElement::Surface),
+            );
+        }
+        out
+    };
+
+    elements.extend(layer_elements(renderer, Layer::Overlay));
+
+    // Windows, top first. A full-screen window on top hides the panels.
+    let windows: Vec<&Window> = scene.space.elements_for_output(output).collect();
+    let fullscreen_on_top = windows.last().map(|w| shell::is_fullscreen(w)).unwrap_or(false);
+    if !fullscreen_on_top {
+        elements.extend(layer_elements(renderer, Layer::Top));
+    }
+    let focused_window = windows.last().cloned();
+    for window in windows.iter().rev() {
+        let Some(loc) = scene.space.element_location(window) else { continue };
+        let geo = window.geometry();
+        let render_loc = (loc - geo.loc - output_geo.loc).to_physical_precise_round(scale);
+        let window_rect = Rectangle::new(loc - output_geo.loc, geo.size);
+        let fullscreen = shell::is_fullscreen(window);
+        let (ssd, maximized) = WindowData::with(window, |d| (d.ssd, d.maximized));
+        let titlebar = shell::has_titlebar(window);
+        // Shadow and rounding only where we know the window's real shape: our
+        // own title bars, or apps that draw no shadow margins of their own.
+        let bbox = window.bbox();
+        let plain_shape = bbox.size == geo.size;
+        let shaped = !fullscreen && (titlebar || plain_shape);
+        let radius = if shaped && !maximized { scene.theme.corner_radius } else { 0.0 };
+
+        // Popups first (they sit above the window), then the window itself.
+        if let Some(toplevel) = window.toplevel() {
+            let surface = toplevel.wl_surface();
+            for (popup, offset) in PopupManager::popups_for_surface(surface) {
+                let off = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(scale);
+                elements.extend(
+                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, popup.wl_surface(), render_loc + off, scale, 1.0, Kind::Unspecified)
+                        .into_iter()
+                        .map(OutputElement::Surface),
+                );
+            }
+            let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(renderer, surface, render_loc, scale, 1.0, Kind::Unspecified);
+            let phys_rect = window_rect.to_physical_precise_round(scale);
+            let r = radius * scale.x as f32;
+            let radii = if titlebar { [0.0, 0.0, r, r] } else { [r; 4] };
+            for e in surface_elements {
+                match (&shaders, r > 0.0) {
+                    (Some(s), true) => elements.push(OutputElement::Clipped(ClippedSurface {
+                        inner: e,
+                        program: s.clip.clone(),
+                        rect: phys_rect,
+                        radii,
+                        output_size,
+                    })),
+                    _ => elements.push(OutputElement::Surface(e)),
+                }
+            }
+        }
+
+        // Title bar.
+        if titlebar {
+            if let Some(bar) = WindowData::with(window, |d| d.titlebar.as_ref().map(|t| t.buffer.clone())) {
+                let bar_loc = Point::<i32, Logical>::from((window_rect.loc.x, window_rect.loc.y - TITLEBAR_HEIGHT));
+                if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, bar_loc.to_f64().to_physical(scale), &bar, None, None, None, Kind::Unspecified) {
+                    elements.push(OutputElement::Memory(e));
+                }
+            }
+        }
+
+        // Shadow.
+        if shaped && ssd_or_plain(ssd, plain_shape) {
+            if let Some(s) = &shaders {
+                let mut frame_rect = window_rect;
+                if titlebar {
+                    frame_rect.loc.y -= TITLEBAR_HEIGHT;
+                    frame_rect.size.h += TITLEBAR_HEIGHT;
+                }
+                let focused = focused_window.map(|f| f == *window).unwrap_or(false);
+                elements.push(OutputElement::Shader(shadow_element(window, s, scene.theme, frame_rect, radius, focused)));
+            }
+        }
+    }
+
+    elements.extend(layer_elements(renderer, Layer::Bottom));
+    elements.extend(layer_elements(renderer, Layer::Background));
+    drop(map);
+
+    // Wallpaper, scaled to cover the screen.
+    let screen = output_size;
+    if let Some((buffer, image_size)) = scene.wallpaper.for_screen(screen) {
+        let crop = cover_crop(image_size, screen);
+        let logical = output_geo.size;
+        if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, (0.0, 0.0), &buffer, None, Some(crop), Some(logical), Kind::Unspecified) {
+            elements.push(OutputElement::Memory(e));
+        }
+    }
+
+    elements
+}
+
+fn ssd_or_plain(ssd: bool, plain: bool) -> bool {
+    ssd || plain
+}
+
+/// The shadow element for a window, kept on the window so the damage tracker
+/// sees the same element from frame to frame and only redraws it when it moves.
+fn shadow_element(window: &Window, shaders: &Shaders, theme: &Theme, frame: Rectangle<i32, Logical>, radius: f32, focused: bool) -> PixelShaderElement {
+    let reach = SHADOW_RADIUS;
+    let area = Rectangle::new(
+        Point::from((frame.loc.x - reach, frame.loc.y - reach)),
+        Size::from((frame.size.w + 2 * reach, frame.size.h + 2 * reach + SHADOW_OFFSET_Y)),
+    );
+    let strength = if focused { 1.0 } else { 0.55 };
+    let blur = if focused { reach as f32 } else { reach as f32 * 0.7 };
+    let offset = if focused { SHADOW_OFFSET_Y } else { SHADOW_OFFSET_Y / 2 };
+    let c = premul([theme.shadow[0], theme.shadow[1], theme.shadow[2], theme.shadow[3] * strength]);
+    let uniforms = vec![
+        Uniform::new("shadow_rect", (reach as f32, (reach + offset) as f32, frame.size.w as f32, frame.size.h as f32)),
+        Uniform::new("window_rect", (reach as f32, reach as f32, frame.size.w as f32, frame.size.h as f32)),
+        Uniform::new("corner", radius),
+        Uniform::new("blur", blur),
+        Uniform::new("shadow_color", (c[0], c[1], c[2], c[3])),
+    ];
+    let key = (area, (radius * 100.0) as i32, focused);
+    WindowData::with(window, |d| {
+        match &mut d.shadow {
+            Some((k, e)) if *k == key => e.clone(),
+            slot => {
+                let element = match slot.take() {
+                    Some((old_key, mut e)) => {
+                        if old_key.0 != area {
+                            e.resize(area, None);
+                        }
+                        e.update_uniforms(uniforms);
+                        e
+                    }
+                    None => PixelShaderElement::new(shaders.shadow.clone(), area, None, 1.0, uniforms, Kind::Unspecified),
+                };
+                *slot = Some((key, element.clone()));
+                element
+            }
+        }
+    })
+}
+
+pub type ShadowKey = (Rectangle<i32, Logical>, i32, bool);
+
+/// The clear colour behind everything: Kindling's base surface.
+pub fn clear_color(theme: &Theme) -> [f32; 4] {
+    premul(theme.background)
+}
+
+#[allow(dead_code)]
+fn _assert_gl(_: ffi::types::GLuint) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_crop_covers_without_stretching() {
+        let img = Size::from((3840, 2160));
+        // Same shape: the whole image.
+        let c = cover_crop(img, Size::from((1920, 1080)));
+        assert!((c.size.w - 3840.0).abs() < 0.5 && (c.size.h - 2160.0).abs() < 0.5);
+        // Taller screen: crop the sides.
+        let c = cover_crop(img, Size::from((1920, 1200)));
+        assert!((c.size.h - 2160.0).abs() < 0.5);
+        assert!((c.size.w / c.size.h - 1.6).abs() < 1e-6);
+        assert!(c.loc.x > 0.0);
+        // Wider screen: crop top and bottom.
+        let c = cover_crop(img, Size::from((3440, 1440)));
+        assert!((c.size.w - 3840.0).abs() < 0.5);
+        assert!(c.loc.y > 0.0);
+    }
+
+    #[test]
+    fn wallpaper_sizes_come_from_file_names() {
+        assert_eq!(size_from_name(Path::new("/x/contents/images/3840x2160.jpg")), Some((3840, 2160)));
+        assert_eq!(size_from_name(Path::new("/x/screenshot.png")), None);
+    }
+}

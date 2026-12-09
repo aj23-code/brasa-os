@@ -2,6 +2,7 @@
 #   brasa-installer       the installer (runs on the installer ISO)
 #   kindling-panel-test   test menu bar and dock on Plasma (test VM only)
 #   kindling-gallery      every Kindling component, dark and light (test VM only)
+#   brasa-compositor      Brasa's Wayland compositor (the Brasa session, modules/desktop/brasa-session.nix)
 {
   lib,
   rustPlatform,
@@ -9,6 +10,11 @@
   pkg-config,
   wayland,
   libxkbcommon,
+  udev,
+  libinput,
+  seatd,
+  libgbm,
+  libdrm,
   vulkan-loader,
   libGL,
   inter,
@@ -44,16 +50,19 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../ui/Cargo.lock;
   cargoBuildFlags = [ "--workspace" ];
   # Runs every test: Kindling's contrast, size and motion checks, the panel's
-  # hardware detection and the installer's disk plans. A failure fails the build.
+  # hardware detection, the installer's disk plans and the compositor's layout,
+  # shortcuts and title bars. A failure fails the build.
   cargoTestFlags = [ "--workspace" ];
 
   nativeBuildInputs = [ pkg-config makeWrapper ];
-  buildInputs = [ wayland libxkbcommon ];
+  # The compositor links the session, input and display libraries directly.
+  buildInputs = [ wayland libxkbcommon udev libinput seatd libgbm libdrm ];
 
   # wayland, xkbcommon and the GPU libraries are loaded at runtime (dlopen). The
   # installer also gets the disk tools it calls.
   postFixup = ''
-    for bin in kindling-panel-test kindling-gallery; do
+    # The compositor loads EGL at runtime and paints title bars in Inter.
+    for bin in kindling-panel-test kindling-gallery brasa-compositor; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     wrapProgram $out/bin/brasa-installer --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts} \

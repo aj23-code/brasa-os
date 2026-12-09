@@ -9,7 +9,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
 
 | Area | Plasma piece | What Brasa needs | State (2026-12-09) |
 |---|---|---|---|
-| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | Not started |
+| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | First version (2026-12-09, `ui/compositor`): desktop and kiosk modes, layer-shell, Kindling title bars, shadows, rounded corners, wallpaper, XWayland through xwayland-satellite; runs the test VM's session (`hosts/desktop-brasa`). Missing: blur, session lock, screen capture, output configuration, multi-GPU, fractional output scale, VRR/HDR. Not yet run on real hardware |
 | Shell | Plasma panel | Menu bar with app menus, dock, wallpaper layer, launcher/app grid, window switcher, workspaces, volume/brightness OSD, shortcuts | Bar, dock and status menus exist as a test (`ui/panel-test`, `ui/kindling/src/shell.rs`) with placeholder data |
 | Status menus | Plasma applets | Live data: NetworkManager, BlueZ, PipeWire/WirePlumber (sound), UPower (battery), MPRIS (media), a notification daemon (`org.freedesktop.Notifications`) | Menus drawn; only the wired link state and hardware detection (`hardware.rs`) are real |
 | Login and session | SDDM, KWallet, polkit agent | Login screen (greetd + a Kindling greeter), lock screen, secrets keyring, polkit agent, XDG portals (file chooser, screen share), session start via systemd user units | Not started |
@@ -24,6 +24,12 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    blocker for removing Plasma. First milestone: a kiosk-mode compositor every edition
    can share, then the desktop features above. Done when the plain desktop test VM can
    log straight into it and run a terminal, a browser and the Kindling bar and dock.
+   **Status 2026-12-09:** met in the VM (`BRASA_VM_HOST=desktop-brasa ./vm.sh start`):
+   foot, Firefox, the Kindling gallery, bar and dock run, with the VM-only caveat that
+   panels use iced's CPU renderer there (see README). Next for the compositor: run it on
+   the real PC (Blaze), background blur for glass panels, foreign-toplevel for the dock
+   (running windows, minimise), session lock, screen capture (portal), output settings,
+   then kiosk mode for the installer instead of cage.
 2. **Status menus on real services**, in parallel with 1. They are layer-shell clients,
    so they run and can be tested on Plasma in the VM now. Includes the notification
    daemon. Keep icons hardware-aware (Bluetooth, Wi-Fi, wired only when the hardware
@@ -32,8 +38,41 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    (e.g. `hosts/desktop-kindling`) and boot it in the VM.
 4. **Settings app**, then GTK/Qt theming and the core app choices.
 5. **Remove Plasma** from `modules/desktop/` once the Plasma-free VM is usable day to
-   day. Blaze keeps Plasma until gaming (Steam, Gamescope, VRR) works on our compositor.
+   day. Blaze keeps Plasma until gaming works on our compositor: games nested in
+   Gamescope on the desktop, and a Gamescope game-mode session (see below).
    Then the privacy pass.
+
+## Compositor choice: Smithay
+
+Smithay (Rust, MIT): matches Kindling and the rest of the stack, is a toolkit rather
+than a finished compositor (lightweight; we only take what we use), and is proven by
+COSMIC and niri. Forking cosmic-comp or niri would start faster but both are GPL-3.0;
+wlroots is C; KWin is what we are leaving. Known gap: HDR and the Wayland
+colour-management protocol are still maturing in Smithay. Re-check its status when
+compositor work starts.
+
+## Games run through Gamescope
+
+Don't reinvent game compositing: Gamescope (Valve, as on the Steam Deck) already does
+HDR, VRR, frame limiting, FSR upscaling, direct scanout and full-screen fixes, and is set
+up in `modules/desktop/gaming.nix`. It runs two ways:
+
+- **Nested, on the desktop:** Gamescope is a window in our compositor and the game runs
+  inside it. Scaling, frame limits and VRR work; HDR needs our compositor to support
+  colour management, so desktop gaming is SDR until Smithay gets there.
+- **Session, as game mode:** Gamescope owns the screen (like SteamOS) and runs our
+  launcher full screen. HDR and VRR work fully from day one, independent of our
+  compositor. This is Blaze's "game mode", and possibly Spark's main interface (decide
+  when Spark work starts).
+
+**Brasa in-game overlay:** possible in both modes. Nested, it is just one of our shell
+surfaces above the Gamescope window. In a Gamescope session, it uses Gamescope's
+external-overlay hook (a window flagged as an overlay is drawn above the game; HHD's
+in-game menu on Bazzite works this way), so it must be an X11 window (iced can do that),
+and our launcher or input layer must hand controller focus to and from the overlay, the
+job Steam does on the Deck. It is a separate window, not code injected into the game, so
+it shouldn't upset anti-cheat. Details are from memory of how Gamescope and HHD work:
+confirm against their current code before building.
 
 ## Rules that still apply
 
