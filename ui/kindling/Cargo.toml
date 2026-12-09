@@ -1,0 +1,9 @@
+[package]
+name = "kindling"
+description = "Brasa's shared UI library: glass theme and widgets on iced"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+iced.workspace = true

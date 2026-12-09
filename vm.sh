@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# Boot the Blaze VM in Podman for look-and-flow work.
+# Boot a Brasa VM in Podman for look-and-flow work (the plain desktop by default).
 # Usage: ./vm.sh start             build and boot the VM, then connect a VNC viewer to localhost:5900
 #        ./vm.sh restart           stop, rebuild and boot again (after changing the config)
 #        ./vm.sh shot [file]       save one screenshot (default .cache/shots/vm-<time>.png)
 #        ./vm.sh shots [N] [SEC]   save N screenshots SEC seconds apart (default 20 x 2s), e.g. to catch the boot splash
 #        ./vm.sh log               print the VM's serial console output
 #        ./vm.sh stop
-# Env:   BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
+# Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
+#        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
 #        BRASA_VM_KERNEL_PARAMS    extra kernel command line for this boot, e.g. plymouth.debug=stream:/dev/ttyS0
 # The VM is software-rendered and starts from a clean disk every time. It cannot test HDR, VRR or GPU performance.
+# Each start keeps only the current VM and garbage-collects the rest of the brasa-nix store (log: /tmp/gc.log
+# in the container), so old multi-GB VM images don't pile up.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE="${BRASA_NIX_IMAGE:-docker.io/nixos/nix:latest}"
 NAME=brasa-vm
 PORT="${BRASA_VNC_PORT:-5900}"
+HOST="${BRASA_VM_HOST:-desktop}"
 TOOLS='nix shell --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm -c'
+NIX_SETTINGS=$'experimental-features = nix-command flakes\nkeep-outputs = true\nkeep-derivations = true'
 
 die() { echo "vm.sh: $*" >&2; exit 1; }
 command -v podman >/dev/null || die "podman not found"
@@ -29,18 +34,32 @@ start() {
     [[ -w /dev/kvm ]] && kvm=(--device /dev/kvm)
     podman run -d --rm --name "$NAME" "${kvm[@]}" \
         -v "$ROOT:/work" -w /work -v brasa-nix:/nix \
-        -e "NIX_CONFIG=experimental-features = nix-command flakes" \
+        -e "NIX_CONFIG=$NIX_SETTINGS" \
         -e "QEMU_KERNEL_PARAMS=${BRASA_VM_KERNEL_PARAMS:-}" \
+        -e "BRASA_VM_HOST=$HOST" \
         -p "127.0.0.1:$PORT:5900" "$IMAGE" sh -c '
 set -e
-vm=$(nix build "path:/work#nixosConfigurations.blaze.config.system.build.vm" --no-link --print-out-paths)
-nix shell --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm -c true
+# Root this VM (and the screenshot tools) so garbage collection keeps them...
+vm=$(nix build "path:/work#nixosConfigurations.$BRASA_VM_HOST.config.system.build.vm" --out-link /nix/var/nix/gcroots/brasa-vm --print-out-paths)
+nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm --out-link /nix/var/nix/gcroots/brasa-vm-tools
+# The container runs its own tools (sh, nix, CA certificates) from this same store,
+# linked from /bin, /usr/bin, /etc and /root/.nix-profile. Nix cannot see those links, so root each
+# target, or garbage collection deletes them and the container stops working.
+{ find /bin /usr/bin /etc -type l 2>/dev/null; echo /root/.nix-profile; echo /nix/var/nix/profiles/default; } | while read -r link; do
+    target=$(readlink -f "$link") || continue
+    case "$target" in /nix/store/*) ;; *) continue ;; esac
+    path=${target#/nix/store/}; path=${path%%/*}
+    ln -sfn "/nix/store/$path" "/nix/var/nix/gcroots/image-$path"
+done
+# ...then delete everything else unused, mainly the multi-GB store images of
+# earlier VM builds. keep-outputs keeps the build inputs, so rebuilds stay fast.
+(nix-collect-garbage > /tmp/gc.log 2>&1 &)
 cd /tmp
-QEMU_OPTS="-display vnc=0.0.0.0:0 -monitor unix:/tmp/mon,server,nowait -serial file:/tmp/serial.log" exec "$vm"/bin/run-brasa-blaze-vm
+QEMU_OPTS="-display vnc=0.0.0.0:0 -monitor unix:/tmp/mon,server,nowait -serial file:/tmp/serial.log" exec "$vm"/bin/run-brasa-*-vm
 ' >/dev/null
     echo "Building and booting (the first time takes a while)..."
     for _ in $(seq 1 300); do
-        running || die "VM container exited; run ./nix.sh build 'path:.#nixosConfigurations.blaze.config.system.build.vm' --no-link to see why"
+        running || die "VM container exited; run ./nix.sh build 'path:.#nixosConfigurations.$HOST.config.system.build.vm' --no-link to see why"
         podman exec "$NAME" test -S /tmp/mon 2>/dev/null && { echo "VM is up. VNC: localhost:$PORT (no password)"; return; }
         sleep 5
     done
@@ -68,7 +87,11 @@ done"
 
 case "${1:-}" in
     start) start ;;
-    restart) running && podman stop -t 3 "$NAME" >/dev/null; start ;;
+    restart)
+        running && podman stop -t 3 "$NAME" >/dev/null
+        # The container removes itself after stopping; wait for that before starting.
+        for _ in $(seq 1 30); do running || break; sleep 1; done
+        start ;;
     stop) running && podman stop -t 3 "$NAME" >/dev/null && echo stopped || echo "not running" ;;
     shot)
         out="${2:-$ROOT/.cache/shots/vm-$(date +%Y%m%d-%H%M%S).png}"

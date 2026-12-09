@@ -7,8 +7,9 @@ Design doc: https://claude.ai/artifact/SJYxMwU6tfmhRbZJnBw8mc
 ## Direction
 
 - **Base:** NixOS, every device defined in this repo, pinned by `flake.lock` to a tested `nixos-unstable` commit.
-- **Editions:** Blaze (gaming desktop) first, as the baseline the others follow. Spark (ROG Ally X; the docked Spark is the living-room device) follows. Forge (dev workstation) comes later. Hearth is dropped.
+- **Editions:** Blaze and Forge are the same Brasa desktop OS (`modules/desktop/`), with switches: Blaze turns gaming on (`brasa.gaming.enable`) and adds AMD drivers; Forge will turn developer tools on (`brasa.dev.enable`). One PC can be both. Spark (ROG Ally X; the docked Spark is the living-room device) shares the base but gets the controller-first shell. Hearth is dropped. Right now the work is the plain Linux desktop; gaming pieces come later.
 - **Desktop (one repo, built in a later session):** one custom compositor (Rust, Smithay) with separate shells on top, not a desktop stripped down for the handheld. Order: Blaze on Plasma as the interim desktop (now), then a kiosk-mode compositor shared by every edition, then the desktop shell for Blaze and Forge, then the controller-first game shell for Spark. Everything lives in this repo. Brasa only runs in a VM so far.
+- **Desktop shell design (design doc, "Desktop shell"):** floating windows with a dock and a Mac-inspired glass menu bar on Blaze and Forge (Brasa menu, the active app's name and its menus where the app exports them, tray and status icons each with their own menu, search, clock); Spark and couch mode keep a floating status pill. Scrolling columns are a per-workspace option. Glass panels in the coal and ember palette, a nod to Liquid Glass, drawn by the compositor and skipped while a full-screen game runs. The launcher is a separate app in this repo (a window, full screen for couch mode, the whole interface on Spark), and it shares the `kindling` UI library with the shell. Kindling is our layer on upstream iced (chosen over Slint, GTK4, Tauri and Xilem); a thin patch set on a pinned iced release only if ever needed. Kindling foundations: dark and light themes; components for mouse and keyboard, controller on a TV, and handheld; Inter for interface text and Space Grotesk for large headings, the boot wordmark and launcher titles; Phosphor icons (MIT) plus a few custom symbols. Kindling is designed in full before any shell ships. User customization of look and layout comes later.
 - **Handheld:** custom launcher with Steam as a shortcut inside it, plus our own input layer (planned on HHD) instead of Steam Input.
 - **Installer (planned, after Blaze boots):** a Brasa installer ISO built from this flake, offering erase disk, install alongside, or manual partitioning, with optional disk encryption. Spark gets the same options, internal drive included; an external-only safe mode can stay available for testing builds. Until then, installs are manual (see below).
 - **Save store (optional):** a separate server executable, deployable on Unraid, another NAS or a VPS. Without it, cloud saves are off and saves stay on the client. Unraid stays Unraid and is not part of this repo.
@@ -16,24 +17,35 @@ Design doc: https://claude.ai/artifact/SJYxMwU6tfmhRbZJnBw8mc
 ## Layout
 
 ```
-flake.nix                 inputs and one nixosConfiguration per edition
+flake.nix                 inputs; one nixosConfiguration per host (desktop, blaze) and the test panel package
 keys.nix                  SSH public keys, used only when brasa.ssh.enable is set
-modules/common.nix        user, Avahi, PipeWire, locale (shared by every edition)
-modules/ssh.nix           optional key-only SSH (brasa.ssh.enable, off by default)
-modules/gaming.nix        Steam, Gamescope, GameMode, Vulkan
-modules/display.nix       high refresh / VRR / HDR notes + Gamescope session flags
-modules/amd.nix           RDNA 4 / Ryzen: latest kernel, amdgpu in initrd, firmware, microcode
-modules/desktop-plasma.nix  interim desktop (KDE Plasma on Wayland); replaced by our own shell later
-hosts/blaze/              Blaze: imports the modules above
-hosts/blaze/hardware.nix  PLACEHOLDER filesystems; replace on the real machine
+modules/desktop/          the Brasa desktop OS, shared by Blaze and Forge:
+  default.nix             imports the parts below; lists the switches
+  base.nix                user, NetworkManager, graphics, Avahi, PipeWire, locale
+  boot.nix                boot animation (Brasa only), quiet boot, hidden boot menu
+  session.nix             interim desktop session (KDE Plasma on Wayland); replaced by our own shell later
+  ssh.nix                 optional key-only SSH (brasa.ssh.enable, off by default)
+  gaming.nix              brasa.gaming.enable: Steam, Gamescope (HDR, VRR), GameMode, MangoHud
+  dev.nix                 brasa.dev.enable: developer tools (starting set)
+modules/hardware/amd.nix  RDNA 4 / Ryzen: latest kernel, amdgpu in initrd, firmware, microcode
+modules/vm-test.nix       test VM only: VM sizing, test password, autologin, Kindling test panels
+hosts/desktop/            the plain desktop (no gaming, no dev tools): what the shell is designed and tested on
+hosts/blaze/              Blaze: desktop + gaming + AMD
+hosts/*/hardware.nix      PLACEHOLDER filesystems; replace Blaze's on the real machine
 assets/branding/          OS logo: the coal hexagon mark (first draft; wordmark and edition tag to come)
-modules/plymouth.nix      boot animation (Brasa only) and quiet boot
 pkgs/plymouth-brasa.nix   builds the Plymouth theme from assets/plymouth/
+ui/                       Rust workspace for Brasa's own UI (iced 0.14)
+ui/kindling/              Kindling, the shared UI library: colour and glass tokens (dark + light), type scale,
+                          spacing, radii, size modes (desk, handheld, couch), icons and motion, all tested;
+                          widgets, logo
+ui/kindling/icons/phosphor/  vendored Phosphor icons (MIT, LICENSE inside): regular, bold, fill
+ui/panel-test/            throwaway test: menu bar + dock as layer-shell panels (pill for Spark kept), and kindling-gallery,
+                          a window showing every component in both themes (VM only)
+pkgs/kindling-panel-test.nix  builds the test panel (bundles Inter and Space Grotesk)
 nix.sh                    runs nix in a Podman container (nothing installed on this machine)
-vm.sh                     boots the Blaze VM with VNC and screenshots
+vm.sh                     boots a test VM (plain desktop by default, BRASA_VM_HOST=blaze for Blaze) with VNC and screenshots
 deploy.sh, tools/         recomp deploy + Steam shortcut tool, carried over (to be retargeted at the launcher)
 ```
-
 Blaze targets the Ryzen 5 7600X, 32 GB DDR5, RX 9070 XT, 2 TB NVMe. NVIDIA is out of scope for now.
 
 ## Check the configuration
@@ -46,10 +58,30 @@ This evaluates the whole configuration without building or touching any disk. It
 
 Status: evaluates cleanly and the full system builds (`./nix.sh build 'path:.#nixosConfigurations.blaze.config.system.build.toplevel' --no-link`, kernel 7.3.7, about 12.5 GB in the `brasa-nix` volume). Boots in a QEMU VM headless (`./nix.sh --sh '...'`, see CHANGELOG): reaches the Graphical Interface target and the Plasma/SDDM login screen. VM-only: store shipped as a disk image because virtiofsd can't run in rootless Podman; `register-nix-paths.service` fails in that VM. Not booted on real hardware.
 
+## Kindling test panel
+
+A throwaway test of Kindling on iced: the menu bar across the top (Brasa menu, app name, status icons, clock) and a dock at the bottom, drawn as layer-shell panels on Plasma. The Brasa mark opens the system menu; the Bluetooth, wired network, Wi-Fi, sound and notification icons each open their own menu, with placeholder data rather than live system state (the wired link state is real). Bluetooth, wired and Wi-Fi icons only show when `/sys` reports that hardware (`ui/panel-test/src/hardware.rs`, checked every second); the VM has a wired card only. To see every menu without clicking, boot with `BRASA_VM_KERNEL_PARAMS=kindling.demo=5 ./vm.sh restart`: the bar then shows all status icons and opens each menu in turn for 5 seconds, so `./vm.sh shots` can capture them (`KINDLING_BAR_DEMO=5` does the same outside the VM). Only the Settings items act in the VM, and the power items do nothing. `kindling-panel-test pill` still draws the Spark/couch status pill. The dock sits above Plasma's own panel. It is an open shelf of clear glass with each installed app's real icon on it (read from its .desktop file and the icon theme), a dot under running apps and a small grow on hover; the launcher placeholder and Steam were removed for now (gaming pieces come later). The glass is a translucent tint only, with no outline: real blur comes from Brasa's compositor later. Set `KINDLING_MODE=light` to try the light theme, and `KINDLING_SIZE=handheld` or `couch` to try the larger size modes.
+
+Kindling's colours and glass strengths are tokens in `ui/kindling/src/tokens.rs`. Its tests check every text pairing against WCAG contrast (4.5:1 text, 3:1 indicators), including text on glass over a black-to-white backdrop; they run in every nix build of the panel, so a colour change that hurts readability fails the build. `ui/kindling/src/metrics.rs` holds the type scale (Inter, and Space Grotesk at 20 px and up), the 4 px spacing grid, corner radii and the three size modes; its tests check the scale order, minimum target sizes and the grid. `ui/kindling/src/icons.rs` lists the vendored Phosphor icons (from `@phosphor-icons/core` 2.1.1); a test checks each is a plain SVG that can be recoloured. The dock tiles and pill now use them. `ui/kindling/src/motion.rs` holds the motion tokens: durations (90 to 480 ms), curves, three spring presets, the named transitions, reduce-motion crossfades and a velocity-keeping spring for gestures; its tests check exits are faster than entrances, nothing outlasts 480 ms and gesture springs settle at 60, 144 and 240 Hz. `ui/kindling/src/components.rs` holds the basic components (buttons, toggle, checkbox, radio, sliders, segmented control, text field, list rows, menus), each taking a `Look` (theme plus size mode); its tests check button states differ, labels pass contrast on every surface and controls hit each mode's height. The VM also opens `kindling-gallery`, which shows them all side by side in dark and light (`KINDLING_SIZE` applies).
+
+It is in the VM only. The VM logs in automatically and starts both panels (`/etc/xdg/autostart/kindling-*.desktop`); a real install gets neither the panel nor autologin.
+
+```bash
+./nix.sh build 'path:.#kindling-panel-test' --no-link   # build it on its own
+```
+
+For quick type checks while editing (cargo runs in the container, its cache in `.cache/`):
+
+```bash
+./nix.sh --sh 'cd /work/ui && export CARGO_HOME=/work/.cache/cargo CARGO_TARGET_DIR=/work/.cache/target && nix shell --inputs-from path:/work nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#pkg-config -c cargo check'
+```
+
+Known pin: `ui/Cargo.lock` holds `winit-core` and `winit-common` at `0.31.0-beta.2`, because `iced_layershell` 0.17.1 does not build against beta.4 (a new key-code variant). Drop the pin (`cargo update`) once `iced_layershell` supports it.
+
 ## Working on look and flow in the VM
 
 ```bash
-./vm.sh start      # build and boot Blaze in a VM; connect a VNC viewer to localhost:5900 (no password, localhost only)
+./vm.sh start      # build and boot the plain desktop in a VM (BRASA_VM_HOST=blaze for Blaze); connect a VNC viewer to localhost:5900 (no password, localhost only)
 ./vm.sh shots 16 1 # save 16 screenshots, 1 s apart, to .cache/shots/ (catches the boot animation)
 ./vm.sh shot       # one screenshot
 ./vm.sh log        # serial console output
@@ -57,13 +89,13 @@ Status: evaluates cleanly and the full system builds (`./nix.sh build 'path:.#ni
 ./vm.sh stop
 ```
 
-The VM is software-rendered and starts from a clean disk each time, so it can test look and flow but not HDR, VRR or GPU performance. To log in to the VM, the user is `brasauser` and the test password is set in `hosts/blaze/default.nix` (`virtualisation.vmVariant.users.users...initialPassword`). It exists only in the VM; a real install has no default password. A viewer is not installed by default; on Ubuntu, `sudo apt install remmina` or `tigervnc-viewer`.
+Each `./vm.sh start` keeps only the VM it boots and garbage-collects the rest of the `brasa-nix` store, so old VM images (several GB each) don't pile up; build inputs are kept, so rebuilds stay fast. Don't run `nix-collect-garbage` by hand through `nix.sh`: it also deletes the container's own tools, which live in the same store. If the store ever breaks, `podman volume rm brasa-nix` and start again (everything in it can be rebuilt). The VM is software-rendered and starts from a clean disk each time, so it can test look and flow but not HDR, VRR or GPU performance. To log in to the VM, the user is `brasauser` and the test password is set in `modules/vm-test.nix`. It exists only in the VM; a real install has no default password. A viewer is not installed by default; on Ubuntu, `sudo apt install remmina` or `tigervnc-viewer`.
 
 The boot animation is a Plymouth theme (`assets/plymouth/`, `pkgs/plymouth-brasa.nix`, `modules/plymouth.nix`): the coal hexagon with a pulsing core and "brasa" under it. Status: it shows in the VM (hexagon, pulsing core, "Brasa", a loading wheel at the bottom, no boot text). In the VM only, the virtual `bochs` GPU is put in the initrd and `amdgpu` is left out of it; without that Plymouth waits 8 s for a screen and falls back to its plain text theme. On the real PC `amdgpu` is in the initrd, which has not been tried yet. The SeaBIOS and early-kernel lines you may glimpse in the VM come from QEMU's direct kernel boot, not from Brasa.
 
 ## Boot menu
 
-Blaze boots straight to the animation with no menu (`boot.loader.timeout = 0`). To open the systemd-boot menu (older generations for rollback, other OSes), **hold Space** while the PC powers on, until the menu appears. Tapping other keys such as Down arrow also works on most firmware. Some firmware only reads the keyboard after its logo; if the menu doesn't show, hold the key from the moment you press power, or restart and try again.
+Blaze boots straight to the animation with no menu (`boot.loader.timeout = 0`). The menu, when opened, lists the 5 most recent system versions, and a weekly clean-up (`brasa-prune-versions` timer, catching up after the PC was off) deletes older versions and frees the disk space. Both use `brasa.keepVersions` (default 5) in `modules/desktop/boot.nix`. To open the systemd-boot menu (older generations for rollback, other OSes), **hold Space** while the PC powers on, until the menu appears. Tapping other keys such as Down arrow also works on most firmware. Some firmware only reads the keyboard after its logo; if the menu doesn't show, hold the key from the moment you press power, or restart and try again.
 
 To always show the menu, set `boot.loader.timeout` to a number of seconds (for example `5`) in `hosts/blaze/default.nix`. This applies to Blaze with a keyboard; Spark will need a controller-based way to reach it.
 

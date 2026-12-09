@@ -1,0 +1,12 @@
+[package]
+name = "kindling-panel-test"
+description = "Throwaway test: a kindling status pill and dock as layer-shell panels"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+kindling = { path = "../kindling" }
+iced.workspace = true
+iced_layershell.workspace = true
+chrono.workspace = true

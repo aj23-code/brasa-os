@@ -1,0 +1,169 @@
+//! Kindling: Brasa's shared UI library, a layer on top of upstream iced.
+//!
+//! It holds the look every Brasa shell shares (desktop shell, launcher, later the
+//! Spark game shell): the colour and glass tokens for the dark and light themes
+//! (see [`tokens`]) and the widgets built from them.
+//!
+//! Glass here is the tint, rim and top highlight only. Background blur is the
+//! compositor's job (design doc, "Desktop shell"); the tint alone keeps text
+//! readable, so a Kindling surface works on any compositor.
+
+pub mod components;
+pub mod icons;
+pub mod metrics;
+pub mod motion;
+pub mod shell;
+pub mod tokens;
+
+use iced::widget::{button, column, container, mouse_area, svg, text, Button, Container, Space, Svg, Text};
+use iced::{border, Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector};
+
+pub use components::{ButtonKind, Look};
+pub use icons::{icon, Icon};
+pub use metrics::{radius, space, SizeMode, TextStyle};
+pub use tokens::{Material, Mode, Palette};
+
+/// Text set in one step of the type scale (`metrics::text`).
+pub fn styled<'a>(content: impl text::IntoFragment<'a>, style: TextStyle) -> Text<'a> {
+    text(content)
+        .size(style.size)
+        .line_height(text::LineHeight::Absolute(style.line_height.into()))
+        .font(style.font())
+}
+
+/// Container style for a glass surface.
+pub fn glass_style(mode: Mode, material: Material, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let p = mode.palette();
+        let g = p.glass(material);
+        container::Style {
+            text_color: Some(p.text.primary),
+            background: Some(Background::Color(g.tint)),
+            // No outline: glass is defined by its tint, blur and shadow alone.
+            // (`Glass::rim` stays in the tokens for a future compositor edge light.)
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: radius.into(),
+            },
+            shadow: Shadow {
+                color: p.shadow,
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+            ..container::Style::default()
+        }
+    }
+}
+
+/// A thin-glass pill, for the status bar and small chips.
+pub fn pill<'a, M: 'a>(mode: Mode, content: impl Into<Element<'a, M>>) -> Container<'a, M> {
+    container(content)
+        .padding([space::XS, space::LG])
+        .style(glass_style(mode, Material::Thin, radius::PILL))
+}
+
+/// A glass panel, for the dock (thin) and popovers (regular).
+pub fn panel<'a, M: 'a>(mode: Mode, material: Material, content: impl Into<Element<'a, M>>) -> Container<'a, M> {
+    container(content)
+        .padding(space::SM)
+        .style(glass_style(mode, material, radius::XL))
+}
+
+/// The dock shelf: open, clear glass that app icons sit on directly, like the
+/// macOS and Plasma docks. Icons and indicators only; no text on it.
+/// No outline: the shelf's edge comes from its glass and soft shadow alone.
+pub fn dock_shelf<'a, M: 'a>(mode: Mode, content: impl Into<Element<'a, M>>) -> Container<'a, M> {
+    container(content)
+        .padding([space::SM, space::MD])
+        .style(move |theme| {
+            let mut style = glass_style(mode, Material::Clear, radius::XL)(theme);
+            style.border.width = 0.0;
+            style
+        })
+}
+
+/// App icon size on the dock, at rest and hovered, in desk px.
+pub mod dock_icon {
+    pub const REST: f32 = 48.0;
+    pub const HOVER: f32 = 54.0;
+}
+
+/// One dock entry: the app's own icon, standing open on the shelf with no tile
+/// behind it, and a small dot under it while the app runs. The caller sizes the
+/// icon (`dock_icon::REST` or `HOVER`) from the hover messages; the slot keeps a
+/// fixed size so the shelf never jumps.
+pub fn dock_item<'a, M: Clone + 'a>(
+    mode: Mode,
+    icon: impl Into<Element<'a, M>>,
+    running: bool,
+    on_press: M,
+    on_enter: M,
+    on_exit: M,
+) -> Element<'a, M> {
+    let p = mode.palette();
+    let dot_color = if running { p.text.primary } else { Color::TRANSPARENT };
+    let dot = container(Space::new().width(4).height(4)).style(move |_theme| container::Style {
+        background: Some(Background::Color(dot_color)),
+        border: border::rounded(2),
+        shadow: Shadow {
+            color: if running { p.shadow } else { Color::TRANSPARENT },
+            offset: Vector::new(0.0, 0.0),
+            blur_radius: 3.0,
+        },
+        ..container::Style::default()
+    });
+    let slot = container(icon)
+        .width(dock_icon::HOVER)
+        .height(dock_icon::HOVER)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End);
+    let body = button(column![slot, dot].spacing(space::XS).align_x(Alignment::Center))
+        .padding(0)
+        .on_press(on_press)
+        .style(|_theme, _status| button::Style::default());
+    mouse_area(body).on_enter(on_enter).on_exit(on_exit).into()
+}
+
+/// A square tile button (44 px, the touch target). `accent` marks the primary one.
+/// Its corners are concentric with a panel padded `space::SM`. No longer used by the
+/// dock, which shows open app icons on [`dock_shelf`].
+pub fn tile<'a, M: Clone + 'a>(
+    mode: Mode,
+    content: impl Into<Element<'a, M>>,
+    accent: bool,
+    on_press: M,
+) -> Button<'a, M> {
+    button(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center(Length::Fill),
+    )
+    .width(44)
+    .height(44)
+    .padding(0)
+    .on_press(on_press)
+    .style(move |_theme, status| {
+        let p = mode.palette();
+        let (background, text) = match (accent, status) {
+            (true, button::Status::Hovered) => (p.accent.fill_hover, p.accent.on_fill),
+            (true, button::Status::Pressed) => (p.accent.fill_pressed, p.accent.on_fill),
+            (true, _) => (p.accent.fill, p.accent.on_fill),
+            (false, button::Status::Hovered | button::Status::Pressed) => (p.control_hover, p.text.primary),
+            (false, _) => (p.control, p.text.primary),
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: text,
+            border: border::rounded(radius::concentric(radius::XL, space::SM)),
+            ..button::Style::default()
+        }
+    })
+}
+
+/// The Brasa mark (the coal hexagon).
+pub fn mark<'a>(size: f32) -> Svg<'a> {
+    static MARK: &[u8] = include_bytes!("../../../assets/branding/brasa-mark.svg");
+    svg(svg::Handle::from_memory(MARK)).width(size).height(size)
+}

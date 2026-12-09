@@ -16,6 +16,7 @@
     i18n.defaultLocale = lib.mkDefault "en_US.UTF-8";
 
     networking.networkmanager.enable = true;
+    hardware.graphics.enable = true;
 
     # No default password: the account stays locked until you set one at install
     # (see README). SSH is off unless brasa.ssh.enable is set (modules/ssh.nix).
