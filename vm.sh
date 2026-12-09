@@ -6,6 +6,11 @@
 #        ./vm.sh shots [N] [SEC]   save N screenshots SEC seconds apart (default 20 x 2s), e.g. to catch the boot splash
 #        ./vm.sh log               print the VM's serial console output
 #        ./vm.sh stop
+#        ./vm.sh install-test [fresh]
+#                                  boot the installer ISO under UEFI with a blank 64 GB test disk (serial brasa-test-disk).
+#                                  The default test ISO installs the plain desktop onto that disk by itself, then restarts
+#                                  into it; BRASA_ISO=installer boots the normal ISO instead. "fresh" wipes the test disk
+#                                  first. The disk lives in the Podman volume brasa-vm-disks (podman volume rm to remove).
 # Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
 #        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
 #        BRASA_VM_KERNEL_PARAMS    extra kernel command line for this boot, e.g. plymouth.debug=stream:/dev/ttyS0
@@ -66,6 +71,43 @@ QEMU_OPTS="-display vnc=0.0.0.0:0 -monitor unix:/tmp/mon,server,nowait -serial f
     die "timed out waiting for the VM"
 }
 
+install_test() {
+    running && die "already running (./vm.sh stop first)"
+    local kvm=()
+    [[ -w /dev/kvm ]] && kvm=(--device /dev/kvm)
+    [[ ${1:-} == fresh ]] && podman volume rm -f brasa-vm-disks >/dev/null 2>&1 || true
+    mkdir -p "$ROOT/.cache"
+    podman run -d --rm --name "$NAME" "${kvm[@]}" \
+        -v "$ROOT:/work" -w /work -v brasa-nix:/nix -v brasa-vm-disks:/disks \
+        -e "NIX_CONFIG=$NIX_SETTINGS" \
+        -e "BRASA_ISO=${BRASA_ISO:-installer-test}" \
+        -p "127.0.0.1:$PORT:5900" "$IMAGE" sh -c '
+set -e
+iso=$(nix build "path:/work#nixosConfigurations.$BRASA_ISO.config.system.build.isoImage" --out-link /nix/var/nix/gcroots/brasa-iso --print-out-paths)
+qemu=$(nix build --inputs-from path:/work nixpkgs#qemu_kvm --out-link /nix/var/nix/gcroots/brasa-qemu --print-out-paths)
+ovmf=$(nix build --inputs-from path:/work nixpkgs#OVMF.fd --out-link /nix/var/nix/gcroots/brasa-ovmf --print-out-paths)
+nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm --out-link /nix/var/nix/gcroots/brasa-vm-tools
+[ -f /disks/test.qcow2 ] || "$qemu"/bin/qemu-img create -f qcow2 /disks/test.qcow2 64G
+[ -f /disks/vars.fd ] || install -m 644 "$ovmf"/FV/OVMF_VARS.fd /disks/vars.fd
+accel=""; [ -e /dev/kvm ] && accel="-enable-kvm -cpu host"
+cd /tmp
+exec "$qemu"/bin/qemu-system-x86_64 $accel -machine q35 -m 4096 -smp 4 \
+    -drive if=pflash,format=raw,readonly=on,file="$ovmf"/FV/OVMF_CODE.fd \
+    -drive if=pflash,format=raw,file=/disks/vars.fd \
+    -drive file=/disks/test.qcow2,if=none,id=d0,format=qcow2 -device virtio-blk-pci,drive=d0,serial=brasa-test-disk,bootindex=1 \
+    -drive file="$(ls "$iso"/iso/*.iso)",media=cdrom,if=none,id=cd0,readonly=on -device ide-cd,drive=cd0,bootindex=2 \
+    -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
+    -vga virtio -display vnc=0.0.0.0:0 -monitor unix:/tmp/mon,server,nowait -serial file:/tmp/serial.log
+' >/dev/null
+    echo "Building the installer ISO and booting it (the first time takes a while)..."
+    for _ in $(seq 1 360); do
+        running || die "VM container exited; run ./nix.sh build 'path:.#nixosConfigurations.installer.config.system.build.isoImage' --no-link to see why"
+        podman exec "$NAME" test -S /tmp/mon 2>/dev/null && { echo "Installer VM is up. VNC: localhost:$PORT (no password)"; return; }
+        sleep 5
+    done
+    die "timed out waiting for the installer VM"
+}
+
 shots() {
     running || die "not running (./vm.sh start)"
     local n="${1:-20}" sec="${2:-2}" dir="$ROOT/.cache/shots/$(date +%Y%m%d-%H%M%S)"
@@ -98,6 +140,7 @@ case "${1:-}" in
         mkdir -p "$(dirname "$out")"
         d="$(shots 1 0)"; mv "$d/01.png" "$out"; rmdir "$d"; echo "$out" ;;
     shots) shots "${2:-20}" "${3:-2}" ;;
+    install-test) install_test "${2:-}" ;;
     log) running || die "not running (./vm.sh start)"; podman exec "$NAME" cat /tmp/serial.log ;;
     *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

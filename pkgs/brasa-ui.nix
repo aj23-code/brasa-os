@@ -1,0 +1,64 @@
+# Brasa's own UI programs, built from the ui/ workspace:
+#   brasa-installer       the installer (runs on the installer ISO)
+#   kindling-panel-test   test menu bar and dock on Plasma (test VM only)
+#   kindling-gallery      every Kindling component, dark and light (test VM only)
+{
+  lib,
+  rustPlatform,
+  makeWrapper,
+  pkg-config,
+  wayland,
+  libxkbcommon,
+  vulkan-loader,
+  libGL,
+  inter,
+  google-fonts,
+  util-linux,
+  ntfs3g,
+  e2fsprogs,
+  dosfstools,
+  cryptsetup,
+}:
+
+let
+  spaceGrotesk = google-fonts.override { fonts = [ "SpaceGrotesk" ]; };
+  runtimeLibs = lib.makeLibraryPath [ wayland libxkbcommon vulkan-loader libGL ];
+  # One line, so it can sit in the middle of a wrapProgram command.
+  fonts = "--set-default KINDLING_FONT ${inter}/share/fonts/truetype/Inter.ttc --set-default KINDLING_DISPLAY_FONT '${spaceGrotesk}/share/fonts/truetype/SpaceGrotesk[wght].ttf'";
+in
+
+rustPlatform.buildRustPackage {
+  pname = "brasa-ui";
+  version = "0.1.0";
+
+  # Only the UI workspace and the logo it embeds.
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../ui
+      ../assets/branding
+    ];
+  };
+  cargoRoot = "ui";
+  buildAndTestSubdir = "ui";
+  cargoLock.lockFile = ../ui/Cargo.lock;
+  cargoBuildFlags = [ "--workspace" ];
+  # Runs every test: Kindling's contrast, size and motion checks, the panel's
+  # hardware detection and the installer's disk plans. A failure fails the build.
+  cargoTestFlags = [ "--workspace" ];
+
+  nativeBuildInputs = [ pkg-config makeWrapper ];
+  buildInputs = [ wayland libxkbcommon ];
+
+  # wayland, xkbcommon and the GPU libraries are loaded at runtime (dlopen). The
+  # installer also gets the disk tools it calls.
+  postFixup = ''
+    for bin in kindling-panel-test kindling-gallery; do
+      wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
+    done
+    wrapProgram $out/bin/brasa-installer --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts} \
+      --prefix PATH : ${lib.makeBinPath [ util-linux ntfs3g e2fsprogs dosfstools cryptsetup ]}
+  '';
+
+  meta.mainProgram = "brasa-installer";
+}

@@ -35,7 +35,7 @@
 
     # Kindling test panels: the menu bar, the dock (above Plasma's own panel) and
     # the component gallery.
-    environment.systemPackages = [ brasaPkgs.kindling-panel-test ];
+    environment.systemPackages = [ brasaPkgs.brasa-ui ];
     environment.etc = {
       "xdg/autostart/kindling-bar.desktop".text = ''
         [Desktop Entry]

@@ -6,17 +6,54 @@
   outputs = { self, nixpkgs }:
     let
       system = "x86_64-linux";
+      lib = nixpkgs.lib;
       pkgs = nixpkgs.legacyPackages.${system};
-      mkHost = host: nixpkgs.lib.nixosSystem {
-        inherit system;
-        specialArgs = { brasaPkgs = self.packages.${system}; };
+
+      # The Brasa source a new install is built from: everything needed to build
+      # the system, and nothing else (no caches, screenshots or local hosts).
+      brasaSource = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./flake.nix
+          ./flake.lock
+          ./keys.nix
+          ./modules
+          ./pkgs
+          ./assets
+          ./ui
+          ./hosts/desktop
+          ./hosts/blaze
+        ];
+      };
+
+      specialArgs = { brasaPkgs = self.packages.${system}; inherit brasaSource; };
+
+      # A Brasa desktop machine: the shared desktop OS plus its host file.
+      mkHost = host: lib.nixosSystem {
+        inherit system specialArgs;
         modules = [ ./modules/desktop ./hosts/${host} ];
       };
     in {
-      packages.${system}.kindling-panel-test = pkgs.callPackage ./pkgs/kindling-panel-test.nix { };
+      packages.${system}.brasa-ui = pkgs.callPackage ./pkgs/brasa-ui.nix { };
 
-      # The plain desktop (test VM) and the machines built on it.
-      nixosConfigurations.desktop = mkHost "desktop";
-      nixosConfigurations.blaze = mkHost "blaze";
+      nixosConfigurations = {
+        # The plain desktop (test VM) and the machines built on it.
+        desktop = mkHost "desktop";
+        blaze = mkHost "blaze";
+
+        # The installer ISO, and a test variant that installs by itself onto the
+        # test VM's disk (serial brasa-test-disk) and nowhere else.
+        installer = lib.nixosSystem {
+          inherit system specialArgs;
+          modules = [ ./hosts/installer ];
+        };
+        installer-test = lib.nixosSystem {
+          inherit system specialArgs;
+          modules = [ ./hosts/installer { boot.kernelParams = [ "brasa.autoinstall=1" ]; } ];
+        };
+      }
+      # A PC installed by the Brasa installer builds itself from hosts/local,
+      # which the installer writes into its copy of this repo at /etc/brasa.
+      // lib.optionalAttrs (builtins.pathExists ./hosts/local) { local = mkHost "local"; };
     };
 }

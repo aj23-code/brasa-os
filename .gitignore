@@ -50,3 +50,6 @@ __pycache__/
 .DS_Store
 result
 result-*
+
+# Written by the Brasa installer on an installed PC, never in this repo
+hosts/local/

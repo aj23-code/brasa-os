@@ -1,0 +1,12 @@
+[package]
+name = "brasa-installer"
+description = "The Brasa installer: pick an edition, a disk and an account, then install"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+kindling = { path = "../kindling" }
+iced.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

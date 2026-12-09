@@ -11,13 +11,13 @@ Design doc: https://claude.ai/artifact/SJYxMwU6tfmhRbZJnBw8mc
 - **Desktop (one repo, built in a later session):** one custom compositor (Rust, Smithay) with separate shells on top, not a desktop stripped down for the handheld. Order: Blaze on Plasma as the interim desktop (now), then a kiosk-mode compositor shared by every edition, then the desktop shell for Blaze and Forge, then the controller-first game shell for Spark. Everything lives in this repo. Brasa only runs in a VM so far.
 - **Desktop shell design (design doc, "Desktop shell"):** floating windows with a dock and a Mac-inspired glass menu bar on Blaze and Forge (Brasa menu, the active app's name and its menus where the app exports them, tray and status icons each with their own menu, search, clock); Spark and couch mode keep a floating status pill. Scrolling columns are a per-workspace option. Glass panels in the coal and ember palette, a nod to Liquid Glass, drawn by the compositor and skipped while a full-screen game runs. The launcher is a separate app in this repo (a window, full screen for couch mode, the whole interface on Spark), and it shares the `kindling` UI library with the shell. Kindling is our layer on upstream iced (chosen over Slint, GTK4, Tauri and Xilem); a thin patch set on a pinned iced release only if ever needed. Kindling foundations: dark and light themes; components for mouse and keyboard, controller on a TV, and handheld; Inter for interface text and Space Grotesk for large headings, the boot wordmark and launcher titles; Phosphor icons (MIT) plus a few custom symbols. Kindling is designed in full before any shell ships. User customization of look and layout comes later.
 - **Handheld:** custom launcher with Steam as a shortcut inside it, plus our own input layer (planned on HHD) instead of Steam Input.
-- **Installer (planned, after Blaze boots):** a Brasa installer ISO built from this flake, offering erase disk, install alongside, or manual partitioning, with optional disk encryption. Spark gets the same options, internal drive included; an external-only safe mode can stay available for testing builds. Until then, installs are manual (see below).
+- **Installer (being designed, design doc "Installer"):** one Brasa installer for every edition: pick Blaze, Forge or Spark (coming later) and it writes those switches into the new machine's config. A Kindling app on a small ISO (~1.5 GB) that boots straight into it on the `cage` kiosk compositor; packages download during the install. Disk options: erase, install alongside (with safety checks: filesystem check, refuses BitLocker or hibernated Windows, never shrinks below used space), or free space; disk encryption offered, off by default; partitioning with `sfdisk` and the standard filesystem tools. Code in `ui/installer`, ISO in `hosts/installer`; tested only in the VM (`./vm.sh install-test`). Until it has been tried on real hardware, installs are manual (see below).
 - **Save store (optional):** a separate server executable, deployable on Unraid, another NAS or a VPS. Without it, cloud saves are off and saves stay on the client. Unraid stays Unraid and is not part of this repo.
 
 ## Layout
 
 ```
-flake.nix                 inputs; one nixosConfiguration per host (desktop, blaze) and the test panel package
+flake.nix                 inputs; nixosConfigurations desktop, blaze, installer, installer-test (and local on an installed PC); the brasa-ui package
 keys.nix                  SSH public keys, used only when brasa.ssh.enable is set
 modules/desktop/          the Brasa desktop OS, shared by Blaze and Forge:
   default.nix             imports the parts below; lists the switches
@@ -31,6 +31,7 @@ modules/hardware/amd.nix  RDNA 4 / Ryzen: latest kernel, amdgpu in initrd, firmw
 modules/vm-test.nix       test VM only: VM sizing, test password, autologin, Kindling test panels
 hosts/desktop/            the plain desktop (no gaming, no dev tools): what the shell is designed and tested on
 hosts/blaze/              Blaze: desktop + gaming + AMD
+hosts/installer/          the installer ISO: boots straight into the installer on cage (no Plasma)
 hosts/*/hardware.nix      PLACEHOLDER filesystems; replace Blaze's on the real machine
 assets/branding/          OS logo: the coal hexagon mark (first draft; wordmark and edition tag to come)
 pkgs/plymouth-brasa.nix   builds the Plymouth theme from assets/plymouth/
@@ -39,10 +40,12 @@ ui/kindling/              Kindling, the shared UI library: colour and glass toke
                           spacing, radii, size modes (desk, handheld, couch), icons and motion, all tested;
                           widgets, logo
 ui/kindling/icons/phosphor/  vendored Phosphor icons (MIT, LICENSE inside): regular, bold, fill
+ui/installer/             the Brasa installer: screens, disk probing, install plans, alongside safety checks (tested)
 ui/panel-test/            throwaway test: menu bar + dock as layer-shell panels (pill for Spark kept), and kindling-gallery,
                           a window showing every component in both themes (VM only)
-pkgs/kindling-panel-test.nix  builds the test panel (bundles Inter and Space Grotesk)
+pkgs/brasa-ui.nix         builds the ui/ workspace: installer, test panel, gallery (bundles Inter and Space Grotesk)
 nix.sh                    runs nix in a Podman container (nothing installed on this machine)
+cargo.sh                  runs cargo for ui/ in the container; build output in the Podman volume brasa-cargo
 vm.sh                     boots a test VM (plain desktop by default, BRASA_VM_HOST=blaze for Blaze) with VNC and screenshots
 deploy.sh, tools/         recomp deploy + Steam shortcut tool, carried over (to be retargeted at the launcher)
 ```
@@ -67,16 +70,26 @@ Kindling's colours and glass strengths are tokens in `ui/kindling/src/tokens.rs`
 It is in the VM only. The VM logs in automatically and starts both panels (`/etc/xdg/autostart/kindling-*.desktop`); a real install gets neither the panel nor autologin.
 
 ```bash
-./nix.sh build 'path:.#kindling-panel-test' --no-link   # build it on its own
+./nix.sh build 'path:.#brasa-ui' --no-link   # build the UI programs on their own
 ```
 
-For quick type checks while editing (cargo runs in the container, its cache in `.cache/`):
+For quick checks while editing, `cargo.sh` runs cargo in the Nix container; its build output lives in the Podman volume `brasa-cargo`, not in the repo (nix copies the whole repo into its store on every evaluation, so build output must stay out of it):
 
 ```bash
-./nix.sh --sh 'cd /work/ui && export CARGO_HOME=/work/.cache/cargo CARGO_TARGET_DIR=/work/.cache/target && nix shell --inputs-from path:/work nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#pkg-config -c cargo check'
+./cargo.sh check
+./cargo.sh test
 ```
 
 Known pin: `ui/Cargo.lock` holds `winit-core` and `winit-common` at `0.31.0-beta.2`, because `iced_layershell` 0.17.1 does not build against beta.4 (a new key-code variant). Drop the pin (`cargo update`) once `iced_layershell` supports it.
+
+## Installer test
+
+```bash
+./vm.sh install-test fresh   # build the test ISO, boot it under UEFI with a blank 64 GB disk
+./vm.sh shots 10 30          # watch it install the plain desktop and restart into it
+```
+
+Status: an erase-disk install of the plain desktop works end to end in the VM (partition, install over the network, restart, log in). Install-alongside and encryption are implemented and unit-tested but not yet run in the VM. The test ISO (`installer-test`) installs by itself, but only onto a disk whose serial is `brasa-test-disk`, which only this VM has; on any other machine it does nothing on its own. `BRASA_ISO=installer ./vm.sh install-test` boots the normal ISO instead, to click through by VNC. The test disk lives in the Podman volume `brasa-vm-disks`. Outside the ISO (no `/etc/brasa-installer`), the installer runs in practice mode and never touches a disk.
 
 ## Working on look and flow in the VM
 

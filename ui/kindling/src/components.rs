@@ -363,7 +363,7 @@ pub fn field<'a, M: Clone + 'a>(look: Look, placeholder: &str, value: &str, on_i
 }
 
 /// A list row, inset with rounded hover and selection, like a sidebar.
-pub fn list_row<'a, M: Clone + 'a>(look: Look, glyph: Option<Icon>, label: &'a str, selected: bool, on_press: M) -> Button<'a, M> {
+pub fn list_row<'a, M: Clone + 'a>(look: Look, glyph: Option<Icon>, label: impl iced::widget::text::IntoFragment<'a>, selected: bool, on_press: M) -> Button<'a, M> {
     let mode = look.theme;
     let p = mode.palette();
     let fg = if selected { p.accent.on_fill } else { p.text.primary };
