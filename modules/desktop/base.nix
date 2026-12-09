@@ -15,6 +15,9 @@
     time.timeZone = lib.mkDefault "UTC";
     i18n.defaultLocale = lib.mkDefault "en_US.UTF-8";
 
+    # Brasa, not NixOS, in the boot menu, os-release and the login screen. The
+    # distribution ID stays "nixos" so NixOS tools keep working.
+    system.nixos.distroName = "Brasa";
     networking.networkmanager.enable = true;
     hardware.graphics.enable = true;
 

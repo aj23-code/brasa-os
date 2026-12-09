@@ -1,0 +1,37 @@
+# Brasa boot menu for the installer ISO (GRUB). Coal background, the Brasa mark,
+# and a plain list; the chosen entry is drawn in amber. The countdown is a bar
+# without text (this GRUB build shows its text placeholder literally).
+desktop-image: "background.png"
+desktop-color: "#16120F"
+title-text: ""
+message-color: "#B9A999"
+terminal-font: "Inter Variable Regular 20"
+
++ boot_menu {
+    left = 30%
+    top = 34%
+    width = 40%
+    height = 44%
+    item_font = "Inter Variable Regular 22"
+    item_color = "#B9A999"
+    selected_item_font = "Inter Variable Regular 22"
+    selected_item_color = "#F59F00"
+    item_height = 40
+    item_padding = 12
+    item_spacing = 6
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    scrollbar = false
+}
+
++ progress_bar {
+    id = "__timeout__"
+    left = 35%
+    top = 84%
+    width = 30%
+    height = 28
+    fg_color = "#E8590C"
+    bg_color = "#2E2620"
+    border_color = "#16120F"
+}

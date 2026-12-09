@@ -1,7 +1,10 @@
 # The Brasa installer ISO: a small live system that boots straight into the
 # installer, full screen on the cage kiosk compositor. No desktop, no Plasma.
 # Build: ./nix.sh build 'path:.#nixosConfigurations.installer.config.system.build.isoImage'
-{ lib, pkgs, modulesPath, brasaPkgs, brasaSource, ... }:
+{ config, lib, pkgs, modulesPath, brasaPkgs, brasaSource, ... }:
+let
+  brasaGrubTheme = pkgs.callPackage ../../pkgs/grub-theme-brasa.nix { };
+in
 {
   imports = [ "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix" ];
 
@@ -13,6 +16,13 @@
   # and Brasa doesn't use it.
   boot.supportedFilesystems.zfs = lib.mkForce false;
   isoImage.volumeID = "BRASA";
+  # "Brasa … Installer" in the ISO's boot menu, and brasa-installer….iso as the file name.
+  system.nixos.distroName = "Brasa";
+  image.baseName = lib.mkForce "brasa-installer-${config.system.nixos.label}";
+  # Brasa's look in the ISO's own boot menu instead of the NixOS theme.
+  isoImage.grubTheme = brasaGrubTheme;
+  isoImage.efiSplashImage = "${brasaGrubTheme}/background.png";
+  isoImage.splashImage = "${brasaGrubTheme}/background.png";
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # The installer only writes to disks when this marker exists (see ui/installer/src/run.rs).
