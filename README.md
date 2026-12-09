@@ -34,7 +34,14 @@ hosts/blaze/              Blaze: desktop + gaming + AMD
 hosts/installer/          the installer ISO: boots straight into the installer on cage (no Plasma)
 hosts/*/hardware.nix      PLACEHOLDER filesystems; replace Blaze's on the real machine
 assets/branding/          OS logo: the coal hexagon mark (first draft; wordmark and edition tag to come)
+assets/wallpapers/        six wallpapers, each a dark + light pair: Hearth/Daybreak (identity, SVG), Ember Orb
+                          (3D render, JPEG), Glassfield, Contour, Halo, Afterglow (SVG)
+assets/grub/              the installer ISO's boot menu theme
 pkgs/plymouth-brasa.nix   builds the Plymouth theme from assets/plymouth/
+pkgs/brasa-wallpapers.nix makes each wallpaper for every screen shape (one KDE wallpaper package each)
+tools/render_wallpapers.py Blender script for the 3D wallpaper (Ember Orb); see its header to re-render
+tools/gen_wallpapers.py   generates the abstract SVG wallpapers (edit it, not the SVGs)
+pkgs/grub-theme-brasa.nix builds the ISO's GRUB theme
 ui/                       Rust workspace for Brasa's own UI (iced 0.14)
 ui/kindling/              Kindling, the shared UI library: colour and glass tokens (dark + light), type scale,
                           spacing, radii, size modes (desk, handheld, couch), icons and motion, all tested;

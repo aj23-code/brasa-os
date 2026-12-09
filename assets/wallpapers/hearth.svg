@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid meet">
+  <!-- Hearth: Brasa's dark identity wallpaper. The mark as a large glass hexagon
+       around a glowing ember core. Drawn in 640x360 units; rendered at every
+       screen shape (the background overflows the frame for wider or taller screens). -->
+  <defs>
+    <radialGradient id="bg" cx="320" cy="190" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2B1A11"/>
+      <stop offset="0.45" stop-color="#160F0B"/>
+      <stop offset="1" stop-color="#080605"/>
+    </radialGradient>
+    <radialGradient id="bloom" cx="320" cy="185" r="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E8590C" stop-opacity="0.42"/>
+      <stop offset="0.5" stop-color="#A83D08" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#A83D08" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core" cx="0" cy="0" r="78" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF1CF"/>
+      <stop offset="0.22" stop-color="#FFC24A"/>
+      <stop offset="0.5" stop-color="#F59F00" stop-opacity="0.85"/>
+      <stop offset="0.8" stop-color="#E8590C" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#E8590C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="-120" y1="-140" x2="120" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFC24A"/>
+      <stop offset="0.35" stop-color="#F59F00"/>
+      <stop offset="0.7" stop-color="#E8590C"/>
+      <stop offset="1" stop-color="#6E2906"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="-132" x2="0" y2="132" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFECDC" stop-opacity="0.13"/>
+      <stop offset="0.5" stop-color="#FFECDC" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#E8590C" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="-114" y1="-132" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2"/></filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="3.2" numOctaves="1" seed="7" result="n"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <clipPath id="hex"><path d="M0 -132 L114 -66 L114 66 L0 132 L-114 66 L-114 -66Z"/></clipPath>
+  </defs>
+
+  <rect x="-150" y="-60" width="940" height="480" fill="url(#bg)"/>
+  <rect x="-150" y="-60" width="940" height="480" fill="url(#bloom)"/>
+
+  <!-- Heat rings -->
+  <g transform="translate(320 185)" fill="none" stroke-linejoin="round">
+    <path d="M0 -168 L145 -84 L145 84 L0 168 L-145 84 L-145 -84Z" stroke="#E8590C" stroke-width="0.8" opacity="0.18"/>
+    <path d="M0 -150 L130 -75 L130 75 L0 150 L-130 75 L-130 -75Z" stroke="#E8590C" stroke-width="1.4" opacity="0.32"/>
+  </g>
+
+  <!-- The glass hexagon -->
+  <g transform="translate(320 185)">
+    <path d="M0 -132 L114 -66 L114 66 L0 132 L-114 66 L-114 -66Z" fill="url(#glass)"/>
+    <g clip-path="url(#hex)">
+      <circle r="78" fill="url(#core)" filter="url(#glow)"/>
+      <path d="M-114 -132 L60 -132 L-114 40Z" fill="url(#sheen)"/>
+    </g>
+    <path d="M0 -132 L114 -66 L114 66 L0 132 L-114 66 L-114 -66Z" fill="none" stroke="url(#rim)" stroke-width="14" stroke-linejoin="round" filter="url(#glow)" opacity="0.6"/>
+    <path d="M0 -132 L114 -66 L114 66 L0 132 L-114 66 L-114 -66Z" fill="none" stroke="url(#rim)" stroke-width="12" stroke-linejoin="round"/>
+    <!-- Inner edge of the glass: a thin light line just inside the rim -->
+    <path d="M0 -121 L104 -60 L104 60 L0 121 L-104 60 L-104 -60Z" fill="none" stroke="#FFECDC" stroke-width="0.8" stroke-linejoin="round" opacity="0.22"/>
+    <!-- Light catching the top edges -->
+    <path d="M-66 -94 L0 -132 L66 -94" fill="none" stroke="#FFF1CF" stroke-width="2.4" stroke-linecap="round" opacity="0.7" filter="url(#soft)"/>
+    <!-- Ember core -->
+    <circle r="31" fill="#FFC24A"/>
+    <circle r="31" fill="none" stroke="#FFF1CF" stroke-width="1" opacity="0.5"/>
+    <circle cx="-9" cy="-10" r="9" fill="#FFF1CF" opacity="0.55" filter="url(#soft)"/>
+  </g>
+
+  <!-- Sparks -->
+  <g fill="#F59F00">
+    <circle cx="452" cy="78" r="1.4" opacity="0.7"/>
+    <circle cx="478" cy="112" r="0.9" opacity="0.55"/>
+    <circle cx="431" cy="52" r="0.7" opacity="0.45"/>
+    <circle cx="196" cy="92" r="1.1" opacity="0.5"/>
+    <circle cx="172" cy="58" r="0.7" opacity="0.35"/>
+    <circle cx="168" cy="276" r="1" opacity="0.4"/>
+    <circle cx="492" cy="262" r="1.2" opacity="0.5"/>
+    <circle cx="512" cy="196" r="0.8" opacity="0.4"/>
+  </g>
+
+  <!-- Fine grain so the gradients don't band on real monitors -->
+  <rect x="-150" y="-60" width="940" height="480" filter="url(#grain)" opacity="0.045"/>
+</svg>

@@ -34,7 +34,10 @@
         modules = [ ./modules/desktop ./hosts/${host} ];
       };
     in {
-      packages.${system}.brasa-ui = pkgs.callPackage ./pkgs/brasa-ui.nix { };
+      packages.${system} = {
+        brasa-ui = pkgs.callPackage ./pkgs/brasa-ui.nix { };
+        brasa-wallpapers = pkgs.callPackage ./pkgs/brasa-wallpapers.nix { };
+      };
 
       nixosConfigurations = {
         # The plain desktop (test VM) and the machines built on it.
