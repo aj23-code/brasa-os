@@ -121,3 +121,7 @@ Not scripted on purpose: partitioning writes to a real disk, so you do it yourse
 - Flashing or partitioning a disk is always a manual step; tooling here never writes to physical disks.
 - Nothing outside this project directory is touched (the Podman image and the `brasa-nix` volume live in Podman's own storage).
 - ROMs, recomps and Switch dumps never go in the repo (see `.gitignore`).
+
+## License
+
+Brasa's source code is MIT licensed (`LICENSE`). The Brasa name, edition names, logo and boot animation artwork are not covered and stay all rights reserved; see `assets/BRANDING.md`. Third-party pieces keep their own licenses (Phosphor icons MIT, Inter and Space Grotesk OFL, and every NixOS package its own). Distributing Brasa (for example an installer ISO) means making the source of its GPL components available and keeping license notices; using it yourself carries no obligations.
