@@ -4,6 +4,8 @@ A personal gaming OS family on NixOS. The Arch/mkosi prototype has been removed.
 
 Design doc: https://claude.ai/artifact/SJYxMwU6tfmhRbZJnBw8mc
 
+Next: replacing Plasma with Brasa's own compositor and Kindling shell. The plan, with what Plasma still does for us and the order to replace it, is in [docs/replacing-plasma.md](docs/replacing-plasma.md).
+
 ## Direction
 
 - **Base:** NixOS, every device defined in this repo, pinned by `flake.lock` to a tested `nixos-unstable` commit.
