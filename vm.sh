@@ -9,7 +9,8 @@
 #        ./vm.sh install-test [fresh]
 #                                  boot the installer ISO under UEFI with a blank 64 GB test disk (serial brasa-test-disk).
 #                                  The default test ISO installs the plain desktop onto that disk by itself, then restarts
-#                                  into it; BRASA_ISO=installer boots the normal ISO instead. "fresh" wipes the test disk
+#                                  into it; BRASA_ISO=installer boots the normal ISO instead, and
+#                                  BRASA_ISO=installer-test-encrypted installs with encryption (passphrase brasa-test-pass). "fresh" wipes the test disk
 #                                  first. The disk lives in the Podman volume brasa-vm-disks (podman volume rm to remove).
 # Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
 #        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)

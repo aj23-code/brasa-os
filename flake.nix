@@ -51,6 +51,11 @@
           inherit system specialArgs;
           modules = [ ./hosts/installer { boot.kernelParams = [ "brasa.autoinstall=1" ]; } ];
         };
+        # The same, with disk encryption (test passphrase "brasa-test-pass").
+        installer-test-encrypted = lib.nixosSystem {
+          inherit system specialArgs;
+          modules = [ ./hosts/installer { boot.kernelParams = [ "brasa.autoinstall=encrypt" ]; } ];
+        };
       }
       # A PC installed by the Brasa installer builds itself from hosts/local,
       # which the installer writes into its copy of this repo at /etc/brasa.

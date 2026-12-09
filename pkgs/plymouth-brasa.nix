@@ -15,6 +15,10 @@ stdenvNoCC.mkDerivation {
     rsvg-convert -w 192 -h 192 hex.svg -o $dir/hex.png
     rsvg-convert -w 192 -h 192 core.svg -o $dir/core.png
     rsvg-convert -w 300 -h 70 wordmark.svg -o $dir/wordmark.png
+    # Passphrase prompt for encrypted disks.
+    rsvg-convert -w 360 -h 32 prompt.svg -o $dir/prompt.png
+    rsvg-convert -w 320 -h 44 field.svg -o $dir/field.png
+    rsvg-convert -w 12 -h 12 bullet.svg -o $dir/bullet.png
     for i in $(seq 0 23); do
       sed "s/@ANGLE@/$((i * 15))/" spinner.svg > spinner-$i.svg
       rsvg-convert -w 64 -h 64 spinner-$i.svg -o $dir/spinner-$i.png

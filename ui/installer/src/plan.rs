@@ -48,6 +48,8 @@ pub struct Choices {
     pub locale: String,
     pub keyboard: String,
     pub gpus: Vec<Gpu>,
+    /// Joined a Wi-Fi network in the installer: copy it to the new system.
+    pub wifi: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -308,6 +310,11 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
     let contents = format!("{SOURCE}/.");
     steps.push(Step::new("Copying Brasa", "mkdir", &["-p", "/mnt/etc/brasa"]));
     steps.push(Step::new("Copying Brasa", "cp", &["-rL", "--no-preserve=mode,ownership", &contents, "/mnt/etc/brasa"]));
+    if c.wifi {
+        // So the installed system is online on first start, on the same network.
+        steps.push(Step::new("Saving your Wi-Fi network", "mkdir", &["-p", "/mnt/etc/NetworkManager/system-connections"]));
+        steps.push(Step::new("Saving your Wi-Fi network", "install", &["-m", "600", crate::net::KEYFILE, "/mnt/etc/NetworkManager/system-connections/"]));
+    }
     steps.push(Step::new("Writing this PC's settings", "mkdir", &["-p", "/mnt/etc/brasa/hosts/local"]));
     steps.push(Step::new("Writing this PC's settings", "tee", &["/mnt/etc/brasa/hosts/local/default.nix"]).input(host_config(c, &boot)));
     steps.push(Step::new(
@@ -359,6 +366,7 @@ mod tests {
             locale: "en_GB.UTF-8".into(),
             keyboard: "gb".into(),
             gpus: vec![Gpu::Amd],
+            wifi: false,
         }
     }
 
@@ -437,6 +445,19 @@ mod tests {
         let d = disk(vec![part(1, MIB, 200 * GIB, "ntfs", "Microsoft basic data")]);
         let gap = FreeSpace { start: 201 * GIB, size: 100 * GIB };
         assert!(plan(&choices(Target::FreeSpace { disk: d, gap })).unwrap_err().contains("UEFI"));
+    }
+
+    #[test]
+    fn wifi_network_is_carried_over_only_when_used() {
+        let wired = plan(&choices(Target::Erase { disk: disk(vec![]) })).unwrap();
+        assert!(!wired.steps.iter().any(|s| s.args.iter().any(|a| a.contains("brasa-wifi"))));
+        let mut c = choices(Target::Erase { disk: disk(vec![]) });
+        c.wifi = true;
+        let p = plan(&c).unwrap();
+        let copy = p.steps.iter().position(|s| s.args.iter().any(|a| a.contains("brasa-wifi"))).unwrap();
+        let install = p.steps.iter().position(|s| s.program == "nixos-install").unwrap();
+        assert!(copy < install);
+        assert!(p.steps[copy].args.contains(&"600".to_string()), "keyfile stays root-only");
     }
 
     #[test]

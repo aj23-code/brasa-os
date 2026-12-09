@@ -6,6 +6,7 @@
 //! command line installs straight away, but only onto a disk whose serial is
 //! `brasa-test-disk`, which only the test VM has.
 
+mod net;
 mod plan;
 mod probe;
 mod run;
@@ -53,6 +54,7 @@ const KEYBOARDS: [(&str, &str); 12] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Screen {
     Welcome,
+    Network,
     Edition,
     Disk,
     Account,
@@ -61,8 +63,9 @@ enum Screen {
     Install,
 }
 
-const SCREENS: [(Screen, &str); 7] = [
+const SCREENS: [(Screen, &str); 8] = [
     (Screen::Welcome, "Welcome"),
+    (Screen::Network, "Network"),
     (Screen::Edition, "Edition"),
     (Screen::Disk, "Disk"),
     (Screen::Account, "Account"),
@@ -116,6 +119,14 @@ struct Installer {
     zone: String,
     confirmed: bool,
     error: Option<String>,
+    online: bool,
+    wifi_hw: bool,
+    networks: Vec<net::Network>,
+    scanning: bool,
+    net_pick: Option<usize>,
+    wifi_password: String,
+    connecting: bool,
+    wifi_used: bool,
     progress: Progress,
     step: usize,
     steps_total: usize,
@@ -147,6 +158,14 @@ enum Message {
     ZoneFilter(String),
     Zone(String),
     Confirm(bool),
+    CheckedOnline(bool, bool),
+    Recheck,
+    Rescan,
+    Scanned(Result<Vec<net::Network>, String>),
+    PickNetwork(usize),
+    WifiPassword(String),
+    Connect,
+    Connected(Result<(), String>),
     Install,
     Run(run::Event),
     Restart,
@@ -194,9 +213,18 @@ fn time_zones() -> Vec<String> {
     zones
 }
 
-fn autoinstall_requested() -> bool {
-    std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.split_whitespace().any(|w| w == "brasa.autoinstall=1"))
+/// `brasa.autoinstall=1` (plain) or `brasa.autoinstall=encrypt` on the kernel command line.
+fn autoinstall_requested() -> Option<&'static str> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    cmdline.split_whitespace().find_map(|w| match w {
+        "brasa.autoinstall=1" => Some("plain"),
+        "brasa.autoinstall=encrypt" => Some("encrypt"),
+        _ => None,
+    })
 }
+
+/// The test passphrase for encrypted VM installs (typed at boot by the test).
+const TEST_PASSPHRASE: &str = "brasa-test-pass";
 
 impl Installer {
     fn new() -> (Self, Task<Message>) {
@@ -228,6 +256,14 @@ impl Installer {
             zone: "UTC".into(),
             confirmed: false,
             error: None,
+            online: false,
+            wifi_hw: false,
+            networks: Vec::new(),
+            scanning: false,
+            net_pick: None,
+            wifi_password: String::new(),
+            connecting: false,
+            wifi_used: false,
             progress: Progress::NotStarted,
             step: 0,
             steps_total: 0,
@@ -235,7 +271,7 @@ impl Installer {
             log: Vec::new(),
         };
         // Automated VM test: install the plain desktop onto the test disk only.
-        if autoinstall_requested() {
+        if let Some(mode) = autoinstall_requested() {
             let test = me.targets().iter().position(|d| d.serial == TEST_DISK_SERIAL);
             if let Some(i) = test {
                 me.disk = Some(i);
@@ -246,6 +282,11 @@ impl Installer {
                 me.password_again = "brasa".into();
                 me.confirmed = true;
                 me.auto = true;
+                if mode == "encrypt" {
+                    me.encrypt = true;
+                    me.passphrase = TEST_PASSPHRASE.into();
+                    me.passphrase_again = TEST_PASSPHRASE.into();
+                }
                 return (me, Task::done(Message::Install));
             }
         }
@@ -295,12 +336,16 @@ impl Installer {
             locale: LANGUAGES[self.language].1.to_string(),
             keyboard: KEYBOARDS[self.keyboard].1.to_string(),
             gpus: self.hardware.gpus.clone(),
+            wifi: self.wifi_used,
         })
     }
 
     /// Checks the current screen before moving on; returns the problem, if any.
     fn check(&self) -> Option<String> {
         match self.screen {
+            Screen::Network if !self.online => {
+                Some("Connect to the internet first: Brasa downloads the system as it installs.".into())
+            }
             Screen::Edition if self.hardware.gpus.iter().any(|g| !g.supported()) => {
                 Some("Brasa doesn't include drivers for this graphics card yet, so it can't be installed on this PC.".into())
             }
@@ -345,6 +390,9 @@ impl Installer {
                     self.screen = s;
                     self.error = None;
                 }
+            }
+            Message::Next if self.screen == Screen::Welcome => {
+                return Task::perform(async { (net::online(), net::has_wifi()) }, |(o, w)| Message::CheckedOnline(o, w));
             }
             Message::Next => {
                 self.error = self.check();
@@ -419,6 +467,77 @@ impl Installer {
             Message::ZoneFilter(v) => self.zone_filter = v,
             Message::Zone(z) => self.zone = z,
             Message::Confirm(v) => self.confirmed = v,
+            Message::CheckedOnline(online, wifi) => {
+                self.online = online;
+                self.wifi_hw = wifi;
+                if self.screen == Screen::Welcome {
+                    // Wired and online: nothing to set up, go straight on.
+                    self.screen = if online { Screen::Edition } else { Screen::Network };
+                }
+                if !online && wifi && self.networks.is_empty() {
+                    return Task::done(Message::Rescan);
+                }
+            }
+            Message::Recheck => {
+                return Task::perform(async { (net::online(), net::has_wifi()) }, |(o, w)| Message::CheckedOnline(o, w));
+            }
+            Message::Rescan => {
+                self.scanning = true;
+                return Task::perform(async { net::scan() }, Message::Scanned);
+            }
+            Message::Scanned(r) => {
+                self.scanning = false;
+                match r {
+                    Ok(list) => {
+                        self.networks = list;
+                        self.net_pick = None;
+                    }
+                    Err(e) => self.error = Some(format!("Couldn't look for Wi-Fi networks: {e}")),
+                }
+            }
+            Message::PickNetwork(i) => {
+                self.net_pick = Some(i);
+                self.wifi_password.clear();
+                self.error = None;
+            }
+            Message::WifiPassword(v) => self.wifi_password = v,
+            Message::Connect => {
+                let Some(net) = self.net_pick.and_then(|i| self.networks.get(i)).cloned() else {
+                    self.error = Some("Choose a network.".into());
+                    return Task::none();
+                };
+                if net.secure() && self.wifi_password.len() < 8 {
+                    self.error = Some("Wi-Fi passwords are at least 8 characters.".into());
+                    return Task::none();
+                }
+                self.error = None;
+                self.connecting = true;
+                let practice = self.practice;
+                let password = self.wifi_password.clone();
+                return Task::perform(
+                    async move {
+                        if practice {
+                            // Practice mode never changes this machine's network settings.
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                            Ok(())
+                        } else {
+                            net::connect(&net, net.secure().then_some(password.as_str()))
+                        }
+                    },
+                    Message::Connected,
+                );
+            }
+            Message::Connected(r) => {
+                self.connecting = false;
+                match r {
+                    Ok(()) => {
+                        self.wifi_used = true;
+                        self.online = true;
+                        self.wifi_password.clear();
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
             Message::Install => {
                 let needs_confirm = !matches!(self.method, Some(Method::FreeSpace(_)));
                 if needs_confirm && !self.confirmed {
@@ -475,6 +594,7 @@ impl Installer {
         let p = self.look.theme.palette();
         let body = match self.screen {
             Screen::Welcome => self.welcome(),
+            Screen::Network => self.network(),
             Screen::Edition => self.edition(),
             Screen::Disk => self.disk_screen(),
             Screen::Account => self.account(),
@@ -580,6 +700,55 @@ impl Installer {
         .spacing(space::SM)
         .align_x(Alignment::Center);
         container(content).center(Length::Fill).into()
+    }
+
+    fn network(&self) -> Element<'_, Message> {
+        use kindling::shell::status_choice;
+        use kindling::Icon;
+        let look = self.look;
+        let p = look.theme.palette();
+        let mut body = column![self.heading("Connect to the internet", "Brasa downloads the system as it installs.")].spacing(space::MD);
+        if self.online {
+            let how = if self.wifi_used {
+                self.net_pick.and_then(|i| self.networks.get(i)).map(|n| format!("You're online through {}.", n.ssid)).unwrap_or("You're online.".into())
+            } else {
+                "You're online through a network cable.".into()
+            };
+            body = body.push(row![kindling::icon(Icon::Synced, kindling::icons::Weight::Regular, 20.0, p.status.success), kindling::styled(how, ts::BODY)].spacing(space::SM).align_y(Alignment::Center));
+        } else if !self.wifi_hw {
+            body = body.push(kindling::styled("No internet connection, and no Wi-Fi card was found. Plug in a network cable, then try again.", ts::BODY));
+            body = body.push(row![k::button(look, ButtonKind::Secondary, "Try again", Message::Recheck)]);
+        } else {
+            let mut list = column![].spacing(2);
+            for (i, n) in self.networks.iter().enumerate() {
+                let glyph = match n.signal {
+                    70.. => Icon::WifiHigh,
+                    40..=69 => Icon::WifiMedium,
+                    _ => Icon::WifiLow,
+                };
+                let detail = if n.secure() { Some("Secured") } else { Some("Open") };
+                list = list.push(status_choice(look, glyph, &n.ssid, detail, self.net_pick == Some(i), Message::PickNetwork(i)));
+            }
+            if self.networks.is_empty() && !self.scanning {
+                list = list.push(kindling::styled("No networks found.", ts::BODY).color(p.text.secondary));
+            }
+            body = body.push(row![
+                kindling::styled(if self.scanning { "Looking for networks…" } else { "Wi-Fi networks" }, ts::FOOTNOTE).color(p.text.muted),
+                Space::new().width(Length::Fill),
+                k::button(look, ButtonKind::Ghost, "Refresh", Message::Rescan),
+            ].align_y(Alignment::Center));
+            body = body.push(container(scrollable(list).height(260)).width(Length::Fill).max_width(520));
+            if let Some(net) = self.net_pick.and_then(|i| self.networks.get(i)) {
+                let mut join = row![].spacing(space::SM).align_y(Alignment::Center);
+                if net.secure() {
+                    join = join.push(k::field(look, "Wi-Fi password", &self.wifi_password, Message::WifiPassword).secure(true).on_submit(Message::Connect).width(280));
+                }
+                let label = if self.connecting { "Connecting…" } else { "Connect" };
+                join = join.push(k::button(look, ButtonKind::Primary, label, Message::Connect));
+                body = body.push(join);
+            }
+        }
+        column![body, Space::new().height(Length::Fill), self.footer(self.continue_button())].spacing(space::MD).into()
     }
 
     fn edition_card(&self, name: &'static str, about: &'static str, selected: bool, soon: bool, on: Option<Message>) -> Element<'static, Message> {
