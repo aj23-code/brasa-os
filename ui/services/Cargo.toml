@@ -1,0 +1,14 @@
+[package]
+name = "brasa-services"
+description = "Live system state for Brasa's shell: network, Bluetooth, sound, battery, media"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+# D-Bus to NetworkManager, BlueZ, UPower, power-profiles-daemon and media
+# players (MPRIS). Runs on the tokio runtime iced already uses.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "time", "process", "sync", "macros"] }
+futures = "0.3"
+tracing = "0.1"

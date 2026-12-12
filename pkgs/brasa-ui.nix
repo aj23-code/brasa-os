@@ -3,6 +3,7 @@
 #   kindling-panel-test   test menu bar and dock on Plasma (test VM only)
 #   kindling-gallery      every Kindling component, dark and light (test VM only)
 #   brasa-compositor      Brasa's Wayland compositor (the Brasa session, modules/desktop/brasa-session.nix)
+#   brasa-status          what the status menus see (network, Bluetooth, sound, battery, media), and their actions
 {
   lib,
   rustPlatform,
@@ -24,6 +25,7 @@
   e2fsprogs,
   dosfstools,
   cryptsetup,
+  wireplumber,
 }:
 
 let
@@ -64,6 +66,10 @@ rustPlatform.buildRustPackage {
     # The compositor loads EGL at runtime and paints title bars in Inter.
     for bin in kindling-panel-test kindling-gallery brasa-compositor; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
+    done
+    # The bar's sound menu talks to PipeWire through WirePlumber's wpctl.
+    for bin in kindling-panel-test brasa-status; do
+      wrapProgram $out/bin/$bin --suffix PATH : ${lib.makeBinPath [ wireplumber ]}
     done
     wrapProgram $out/bin/brasa-installer --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts} \
       --prefix PATH : ${lib.makeBinPath [ util-linux ntfs3g e2fsprogs dosfstools cryptsetup ]}

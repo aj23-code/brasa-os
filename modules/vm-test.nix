@@ -49,6 +49,57 @@
     # Kindling's panels; its OpenGL path (virgl) is the mature one. Without a GPU
     # the session switches iced to its CPU renderer instead (brasa-session.nix).
     environment.sessionVariables.WGPU_BACKEND = lib.mkIf (config.brasa.session == "brasa") "gl";
+    # Test hardware for the bar's status menus, Brasa session only: a sound card,
+    # and simulated Wi-Fi (the kernel's mac80211_hwsim makes two radios: wlan0
+    # for NetworkManager, wlan1 broadcasting two test networks through hostapd).
+    virtualisation.qemu.options = lib.mkIf (config.brasa.session == "brasa") [
+      "-audiodev none,id=snd0"
+      "-device intel-hda"
+      "-device hda-duplex,audiodev=snd0"
+    ];
+    boot.kernelModules = lib.mkIf (config.brasa.session == "brasa") [ "mac80211_hwsim" ];
+    networking.networkmanager.unmanaged = lib.mkIf (config.brasa.session == "brasa") [ "interface-name:wlan1*" ];
+    # NixOS's VM layer turns the Wi-Fi supplicant off (VMs have no Wi-Fi), at a
+    # priority above mkForce; the simulated radios need it back.
+    networking.wireless.enable = lib.mkIf (config.brasa.session == "brasa") (lib.mkOverride 9 true);
+    services.hostapd = lib.mkIf (config.brasa.session == "brasa") {
+      enable = true;
+      radios.wlan1 = {
+        band = "2g";
+        channel = 6;
+        countryCode = "US";
+        networks.wlan1 = {
+          ssid = "Brasa Test";
+          # mac80211_hwsim's second radio has this address.
+          bssid = "02:00:00:00:01:00";
+          authentication.mode = "none";
+        };
+        networks.wlan1-1 = {
+          ssid = "Brasa Secure";
+          bssid = "02:00:00:00:01:01";
+          authentication = {
+            mode = "wpa2-sha256";
+            wpaPassword = "brasa-test-wifi";
+          };
+        };
+      };
+    };
+    # Addresses for whoever joins the test networks (no DNS, only DHCP).
+    networking.interfaces = lib.mkIf (config.brasa.session == "brasa") {
+      wlan1.ipv4.addresses = [ { address = "10.42.0.1"; prefixLength = 24; } ];
+      wlan1-1.ipv4.addresses = [ { address = "10.43.0.1"; prefixLength = 24; } ];
+    };
+    networking.firewall.trustedInterfaces = lib.mkIf (config.brasa.session == "brasa") [ "wlan1" "wlan1-1" ];
+    services.dnsmasq = lib.mkIf (config.brasa.session == "brasa") {
+      enable = true;
+      resolveLocalQueries = false;
+      settings = {
+        port = 0;
+        interface = [ "wlan1" "wlan1-1" ];
+        bind-dynamic = true;
+        dhcp-range = [ "10.42.0.10,10.42.0.100,12h" "10.43.0.10,10.43.0.100,12h" ];
+      };
+    };
     brasa.compositor.startup = [
       "kindling-panel-test bar"
       "kindling-panel-test dock"

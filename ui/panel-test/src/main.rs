@@ -44,6 +44,7 @@ enum Dropdown {
     Wired,
     Network,
     Sound,
+    Battery,
     Notifications,
 }
 
@@ -69,13 +70,16 @@ struct Panel {
     toplevels: Option<std::sync::Arc<toplevels::Toplevels>>,
     hovered: Option<usize>,
     dropdown: Option<Dropdown>,
-    wifi: bool,
-    bluetooth: bool,
     quiet: bool,
-    volume: f32,
-    network: usize,
-    output: usize,
     hw: hardware::Hardware,
+    /// Live system state (brasa-services), for the bar's status menus.
+    net: services::network::State,
+    bt: services::bluetooth::State,
+    sound: services::sound::State,
+    power: services::power::State,
+    media: services::media::State,
+    /// The slider position while dragging, ahead of PipeWire's answer.
+    volume_drag: Option<f32>,
     /// Menu demo: seconds per menu, and seconds counted so far.
     demo: Option<u32>,
     demo_clock: u32,
@@ -90,14 +94,31 @@ enum Message {
     Unhover(usize),
     Open(Dropdown),
     Close,
-    Run(&'static str),
-    Wifi(bool),
-    Bluetooth(bool),
+    /// Start the first of these programs that exists (a settings app).
+    Run(&'static [&'static str]),
     Quiet(bool),
+    Service(services::Update),
+    /// An action finished (the next update shows its effect).
+    Done,
+    WifiEnabled(bool),
+    /// Join (or leave, if connected) network `.1` seen by Wi-Fi radio `.0`.
+    Network(usize, usize),
+    Wired(usize),
+    BluetoothPower(bool),
+    BluetoothDevice(usize),
     Volume(f32),
-    Network(usize),
-    Output(usize),
+    VolumeRelease,
+    Mute(bool),
+    Output(u32),
+    Profile(String),
+    Media(services::media::Command),
 }
+
+/// Settings apps for each area, best first (Brasa's own Settings app comes later).
+const NETWORK_SETTINGS: &[&str] = &["systemsettings", "nm-connection-editor"];
+const SOUND_SETTINGS: &[&str] = &["systemsettings", "pavucontrol"];
+const BLUETOOTH_SETTINGS: &[&str] = &["systemsettings", "blueman-manager"];
+const SETTINGS: &[&str] = &["systemsettings"];
 
 fn main() -> Result<(), iced_layershell::Error> {
     let part = match std::env::args().nth(1).as_deref() {
@@ -195,13 +216,14 @@ fn main() -> Result<(), iced_layershell::Error> {
                 toplevels,
                 hovered: None,
                 dropdown: None,
-                wifi: true,
-                bluetooth: true,
                 quiet: false,
-                volume: 0.6,
-                network: 0,
-                output: 0,
                 hw: hardware::detect(),
+                net: Default::default(),
+                bt: Default::default(),
+                sound: Default::default(),
+                power: Default::default(),
+                media: Default::default(),
+                volume_drag: None,
                 demo: demo_seconds(),
                 demo_clock: 0,
             }
@@ -218,10 +240,29 @@ fn main() -> Result<(), iced_layershell::Error> {
     // The dock checks the window list often so its dots follow quickly.
     .subscription(|state: &Panel| {
         let every = if state.part == Part::Dock && state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
-        iced::time::every(every).map(|_| Message::Tick)
+        let tick = iced::time::every(every).map(|_| Message::Tick);
+        if state.part == Part::Bar {
+            iced::Subscription::batch([tick, iced::Subscription::run(service_updates)])
+        } else {
+            tick
+        }
     })
     .settings(settings)
     .run()
+}
+
+/// Live system state for the bar's menus.
+fn service_updates() -> impl futures::Stream<Item = Message> {
+    use futures::StreamExt;
+    services::watch().map(Message::Service)
+}
+
+/// Run an action, then report back.
+fn act<F: std::future::Future + Send + 'static>(f: F) -> Task<Message>
+where
+    F::Output: Send,
+{
+    Task::perform(f, |_| Message::Done)
 }
 
 /// Width of the dock surface for a number of apps (desk px).
@@ -296,25 +337,78 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Open(which) => {
             let opening = panel.dropdown != Some(which);
             panel.dropdown = if opening { Some(which) } else { None };
-            return resize_bar(panel);
+            // Opening the Wi-Fi menu looks for networks again.
+            let scan = match (opening, which, panel.net.wifi.first()) {
+                (true, Dropdown::Network, Some(radio)) => act(services::network::scan(radio.device.clone())),
+                _ => Task::none(),
+            };
+            return Task::batch([resize_bar(panel), scan]);
         }
         Message::Close => {
             panel.dropdown = None;
             return resize_bar(panel);
         }
-        Message::Run(cmd) => {
+        Message::Run(candidates) => {
             panel.dropdown = None;
-            if let Err(e) = Command::new(cmd).spawn() {
-                eprintln!("kindling: could not start {cmd}: {e}");
+            match candidates.iter().find(|c| Command::new(c).spawn().is_ok()) {
+                Some(_) => {}
+                None => eprintln!("kindling: none of {candidates:?} could be started"),
             }
             return resize_bar(panel);
         }
-        Message::Wifi(v) => panel.wifi = v,
-        Message::Bluetooth(v) => panel.bluetooth = v,
         Message::Quiet(v) => panel.quiet = v,
-        Message::Volume(v) => panel.volume = v,
-        Message::Network(i) => panel.network = i,
-        Message::Output(i) => panel.output = i,
+        Message::Service(update) => match update {
+            services::Update::Network(s) => panel.net = s,
+            services::Update::Bluetooth(s) => panel.bt = s,
+            services::Update::Sound(s) => panel.sound = s,
+            services::Update::Power(s) => panel.power = s,
+            services::Update::Media(s) => panel.media = s,
+        },
+        Message::Done => {}
+        Message::WifiEnabled(on) => return act(services::network::set_wifi_enabled(on)),
+        Message::Network(r, n) => {
+            let Some(radio) = panel.net.wifi.get(r) else { return Task::none() };
+            let Some(network) = radio.networks.get(n).cloned() else { return Task::none() };
+            let device = radio.device.clone();
+            if network.active {
+                return act(services::network::disconnect(device));
+            }
+            // A secured network that isn't saved needs its password: for now the
+            // network settings ask for it (the bar can't take typing yet).
+            return Task::perform(services::network::join(device, network), |r| match r {
+                Ok(services::network::Join::NeedsPassword) => Message::Run(NETWORK_SETTINGS),
+                _ => Message::Done,
+            });
+        }
+        Message::Wired(i) => {
+            if let Some(w) = panel.net.wired.get(i) {
+                let device = w.device.clone();
+                return if w.link == services::network::Link::Down {
+                    act(services::network::connect_wired(device))
+                } else {
+                    act(services::network::disconnect(device))
+                };
+            }
+        }
+        Message::BluetoothPower(on) => return act(services::bluetooth::set_powered(panel.bt.adapter.clone(), on)),
+        Message::BluetoothDevice(i) => {
+            if let Some(d) = panel.bt.devices.get(i).cloned() {
+                return act(services::bluetooth::toggle(d));
+            }
+        }
+        Message::Volume(v) => {
+            panel.volume_drag = Some(v);
+            return act(services::sound::set_volume(v));
+        }
+        Message::VolumeRelease => panel.volume_drag = None,
+        Message::Mute(muted) => return act(services::sound::set_muted(muted)),
+        Message::Output(id) => return act(services::sound::set_default(id)),
+        Message::Profile(p) => return act(services::power::set_profile(p)),
+        Message::Media(command) => {
+            if let Some(p) = &panel.media.player {
+                return act(services::media::send(p.bus.clone(), command));
+            }
+        }
         Message::Hover(i) => panel.hovered = Some(i),
         Message::Unhover(i) => {
             if panel.hovered == Some(i) {
@@ -387,10 +481,13 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     use kindling::components as k;
     use kindling::shell::{self, bar_app_name, bar_icon, bar_item, status_choice, status_header, status_label, status_menu};
     use kindling::Look;
+    use services::network::Link;
 
     let look = Look::new(panel.mode, panel.size_mode);
     let open = panel.dropdown;
     let hw = panel.hw;
+    let net = &panel.net;
+    let demo = panel.demo.is_some();
 
     let left = row![
         bar_item(look, kindling::mark(16.0), open == Some(Dropdown::System), Message::Open(Dropdown::System)),
@@ -399,24 +496,52 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     .spacing(space::XS)
     .align_y(Alignment::Center);
 
-    let wifi_icon = if panel.wifi { Icon::WifiHigh } else { Icon::WifiOff };
-    let bt_icon = if panel.bluetooth { Icon::Bluetooth } else { Icon::BluetoothOff };
-    let wired_icon = if hw.ethernet_linked { Icon::Wired } else { Icon::WiredOff };
-    let speaker = if panel.volume < 0.01 { Icon::SpeakerMuted } else if panel.volume < 0.5 { Icon::SpeakerLow } else { Icon::SpeakerHigh };
+    // Status icons from live state.
+    let wifi_icon = if !net.wifi_enabled {
+        Icon::WifiOff
+    } else {
+        match net.wifi_strength() {
+            Some(s) => wifi_glyph(s),
+            None => Icon::WifiNone,
+        }
+    };
+    let bt_icon = if !panel.bt.powered {
+        Icon::BluetoothOff
+    } else if panel.bt.any_connected() {
+        Icon::BluetoothConnected
+    } else {
+        Icon::Bluetooth
+    };
+    let wired_up = net.wired_up() || (net.wired.is_empty() && hw.ethernet_linked);
+    let wired_icon = if wired_up { Icon::Wired } else { Icon::WiredOff };
+    let volume = panel.volume_drag.unwrap_or(panel.sound.volume);
+    let speaker = if panel.sound.muted || volume < 0.01 {
+        Icon::SpeakerMuted
+    } else if volume < 0.34 {
+        Icon::SpeakerNone
+    } else if volume < 0.67 {
+        Icon::SpeakerLow
+    } else {
+        Icon::SpeakerHigh
+    };
+    let battery = panel.power.battery.as_ref();
 
-    // Status icons, left to right. Bluetooth, wired and Wi-Fi only appear when
-    // the machine has that hardware.
+    // Status icons, left to right. Bluetooth, wired, Wi-Fi and battery only
+    // appear when the machine has them.
     let mut status: Vec<(Dropdown, Icon)> = Vec::new();
-    if hw.bluetooth {
+    if hw.bluetooth || panel.bt.available || demo {
         status.push((Dropdown::Bluetooth, bt_icon));
     }
-    if hw.ethernet {
+    if hw.ethernet || !net.wired.is_empty() || demo {
         status.push((Dropdown::Wired, wired_icon));
     }
-    if hw.wifi {
+    if hw.wifi || !net.wifi.is_empty() || demo {
         status.push((Dropdown::Network, wifi_icon));
     }
     status.push((Dropdown::Sound, speaker));
+    if let Some(b) = battery {
+        status.push((Dropdown::Battery, battery_glyph(b)));
+    }
     status.push((Dropdown::Notifications, Icon::Notifications));
 
     let mut right = row![].spacing(space::XS).align_y(Alignment::Center);
@@ -432,15 +557,17 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
         return strip.into();
     };
 
-    // Placeholder data: the test panel shows the menus' layout, not live
-    // NetworkManager, PipeWire or BlueZ state (the wired link state is real).
+    let settings_item = |label: &'static str, apps: &'static [&'static str]| -> Element<'_, Message> {
+        k::menu_item(look, label, None, false, false, Message::Run(apps)).into()
+    };
+
     let menu: Element<'_, Message> = match which {
         Dropdown::System => k::menu(
             look,
             vec![
                 k::menu_item(look, "About Brasa", None, false, false, Message::Close).into(),
                 k::menu_separator(look),
-                k::menu_item(look, "Settings", Some("Super ,"), false, false, Message::Run("systemsettings")).into(),
+                k::menu_item(look, "Settings", Some("Super ,"), false, false, Message::Run(SETTINGS)).into(),
                 k::menu_separator(look),
                 k::menu_item(look, "Sleep", None, false, false, Message::Close).into(),
                 k::menu_item(look, "Restart", None, false, false, Message::Close).into(),
@@ -452,69 +579,144 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
         )
         .width(220)
         .into(),
-        Dropdown::Wired => status_menu(
-            look,
-            vec![
-                status_header(look, "Wired network", None),
-                status_choice(
-                    look,
-                    wired_icon,
-                    "Wired connection",
-                    Some(if hw.ethernet_linked { "Connected" } else { "Cable unplugged" }),
-                    hw.ethernet_linked,
-                    Message::Close,
-                )
-                .into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Network settings", None, false, false, Message::Run("systemsettings")).into(),
-            ],
-        )
-        .into(),
-        Dropdown::Network => status_menu(
-            look,
-            vec![
-                status_header(look, "Wi-Fi", Some(k::toggle(look, panel.wifi, Message::Wifi).into())),
-                status_choice(look, Icon::WifiHigh, "Home network", None, panel.network == 0, Message::Network(0)).into(),
-                status_choice(look, Icon::WifiMedium, "Home network 5G", None, panel.network == 1, Message::Network(1)).into(),
-                status_choice(look, Icon::WifiLow, "Guest", None, panel.network == 2, Message::Network(2)).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Network settings", None, false, false, Message::Run("systemsettings")).into(),
-            ],
-        )
-        .into(),
-        Dropdown::Sound => status_menu(
-            look,
-            vec![
-                status_header(look, "Sound", None),
-                iced::widget::container(k::control_slider(look, speaker, panel.volume, Message::Volume)).padding([0.0, space::SM]).into(),
-                status_label(look, "Output"),
-                status_choice(look, Icon::SpeakerHigh, "Speakers", None, panel.output == 0, Message::Output(0)).into(),
-                status_choice(look, Icon::SpeakerHigh, "Headphones", None, panel.output == 1, Message::Output(1)).into(),
-                status_choice(look, Icon::SpeakerHigh, "Monitor (HDMI)", None, panel.output == 2, Message::Output(2)).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Sound settings", None, false, false, Message::Run("systemsettings")).into(),
-            ],
-        )
-        .into(),
-        Dropdown::Bluetooth => status_menu(
-            look,
-            vec![
-                status_header(look, "Bluetooth", Some(k::toggle(look, panel.bluetooth, Message::Bluetooth).into())),
-                status_label(look, "Devices"),
-                status_choice(look, Icon::Bluetooth, "Headphones", Some("Connected"), true, Message::Close).into(),
-                status_choice(look, Icon::Bluetooth, "Keyboard", None, false, Message::Close).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Bluetooth settings", None, false, false, Message::Run("systemsettings")).into(),
-            ],
-        )
-        .into(),
+        Dropdown::Wired => {
+            let mut items = vec![status_header(look, "Wired network", None)];
+            if net.wired.is_empty() {
+                items.push(status_label(look, if net.available { "No wired network card" } else { "Network service not running" }));
+            }
+            let many = net.wired.len() > 1;
+            for (i, w) in net.wired.iter().enumerate() {
+                let detail = match (w.link, w.carrier) {
+                    (Link::Up, _) if w.speed >= 1000 => format!("Connected · {} Gb/s", w.speed / 1000),
+                    (Link::Up, _) if w.speed > 0 => format!("Connected · {} Mb/s", w.speed),
+                    (Link::Up, _) => "Connected".to_string(),
+                    (Link::Connecting, _) => "Connecting…".to_string(),
+                    (Link::Down, false) => "Cable unplugged".to_string(),
+                    (Link::Down, true) => "Disconnected".to_string(),
+                };
+                let label = if many { format!("Wired ({})", w.interface) } else { "Wired connection".to_string() };
+                let glyph = if w.link == Link::Up { Icon::Wired } else { Icon::WiredOff };
+                items.push(status_choice(look, glyph, label, Some(detail), w.link == Link::Up, Message::Wired(i)).into());
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Network settings", NETWORK_SETTINGS));
+            status_menu(look, items).into()
+        }
+        Dropdown::Network => {
+            let mut items = vec![status_header(look, "Wi-Fi", Some(k::toggle(look, net.wifi_enabled, Message::WifiEnabled).into()))];
+            if !net.wifi_enabled {
+                items.push(status_label(look, "Wi-Fi is off"));
+            } else if let Some((r, radio)) = net.wifi.iter().enumerate().next() {
+                if radio.networks.is_empty() {
+                    items.push(status_label(look, "Looking for networks…"));
+                }
+                for (n, network) in radio.networks.iter().take(8).enumerate() {
+                    let detail = if network.active {
+                        Some("Connected")
+                    } else if radio.link == Link::Connecting && network.saved {
+                        None
+                    } else if network.saved {
+                        Some("Saved")
+                    } else if network.secured {
+                        Some("Secured")
+                    } else {
+                        None
+                    };
+                    items.push(status_choice(look, wifi_glyph(network.strength), network.ssid.as_str(), detail, network.active, Message::Network(r, n)).into());
+                }
+            } else {
+                items.push(status_label(look, "No Wi-Fi card"));
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Network settings", NETWORK_SETTINGS));
+            status_menu(look, items).into()
+        }
+        Dropdown::Sound => {
+            let s = &panel.sound;
+            let mut items = vec![status_header(look, "Sound", Some(k::toggle(look, !s.muted, |on| Message::Mute(!on)).into()))];
+            if !s.available {
+                items.push(status_label(look, "No sound output"));
+            } else {
+                let slider = k::control_slider(look, speaker, volume, Message::Volume);
+                items.push(iced::widget::mouse_area(iced::widget::container(slider).padding([0.0, space::SM])).on_release(Message::VolumeRelease).into());
+                items.push(status_label(look, "Output"));
+                for o in &s.outputs {
+                    items.push(status_choice(look, Icon::SpeakerHigh, o.name.as_str(), None::<&str>, o.default, Message::Output(o.id)).into());
+                }
+            }
+            if let Some(p) = &panel.media.player {
+                use services::media::Command as Media;
+                items.push(k::menu_separator(look));
+                items.push(status_label(look, format!("Playing in {}", p.app)));
+                let title = if p.title.is_empty() { p.app.clone() } else { p.title.clone() };
+                let artist = (!p.artist.is_empty()).then(|| p.artist.clone());
+                items.push(status_choice(look, Icon::SpeakerHigh, title, artist, p.playing, Message::Media(Media::PlayPause)).into());
+                let mut controls = row![].spacing(space::XS);
+                if p.can_previous {
+                    controls = controls.push(k::button(look, kindling::ButtonKind::Ghost, "Previous", Message::Media(Media::Previous)));
+                }
+                controls = controls.push(k::button(look, kindling::ButtonKind::Ghost, if p.playing { "Pause" } else { "Play" }, Message::Media(Media::PlayPause)));
+                if p.can_next {
+                    controls = controls.push(k::button(look, kindling::ButtonKind::Ghost, "Next", Message::Media(Media::Next)));
+                }
+                items.push(iced::widget::container(controls).padding([space::XS, space::SM]).into());
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Sound settings", SOUND_SETTINGS));
+            status_menu(look, items).into()
+        }
+        Dropdown::Battery => {
+            let mut items = vec![status_header(look, "Battery", None)];
+            if let Some(b) = battery {
+                items.push(status_label(look, battery_words(b)));
+            }
+            if let Some(active) = &panel.power.profile {
+                items.push(status_label(look, "Power mode"));
+                for p in &panel.power.profiles {
+                    let (glyph, name) = match p.as_str() {
+                        "power-saver" => (Icon::BatteryLow, "Power saver"),
+                        "performance" => (Icon::Power, "Performance"),
+                        _ => (Icon::BatteryHigh, "Balanced"),
+                    };
+                    items.push(status_choice(look, glyph, name, None::<&str>, p == active, Message::Profile(p.clone())).into());
+                }
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Power settings", SETTINGS));
+            status_menu(look, items).into()
+        }
+        Dropdown::Bluetooth => {
+            let bt = &panel.bt;
+            let mut items = vec![status_header(look, "Bluetooth", Some(k::toggle(look, bt.powered, Message::BluetoothPower).into()))];
+            if !bt.available {
+                items.push(status_label(look, "No Bluetooth adapter"));
+            } else if !bt.powered {
+                items.push(status_label(look, "Bluetooth is off"));
+            } else if bt.devices.is_empty() {
+                items.push(status_label(look, "No paired devices"));
+            } else {
+                items.push(status_label(look, "Devices"));
+                for (i, d) in bt.devices.iter().enumerate() {
+                    let detail = match (d.connected, d.battery) {
+                        (true, Some(b)) => Some(format!("Connected · {b}%")),
+                        (true, None) => Some("Connected".to_string()),
+                        _ => None,
+                    };
+                    let glyph = if d.connected { Icon::BluetoothConnected } else { Icon::Bluetooth };
+                    items.push(status_choice(look, glyph, d.name.as_str(), detail, d.connected, Message::BluetoothDevice(i)).into());
+                }
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Bluetooth settings", BLUETOOTH_SETTINGS));
+            status_menu(look, items).into()
+        }
         Dropdown::Notifications => status_menu(
             look,
             vec![
                 status_header(look, "Do not disturb", Some(k::toggle(look, panel.quiet, Message::Quiet).into())),
                 status_label(look, "No new notifications"),
                 k::menu_separator(look),
-                k::menu_item(look, "Notification settings", None, false, false, Message::Run("systemsettings")).into(),
+                settings_item("Notification settings", SETTINGS),
             ],
         )
         .into(),
@@ -536,4 +738,59 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     // Clicking anywhere outside the menu closes it.
     let below = iced::widget::mouse_area(iced::widget::container(placed).width(Length::Fill).height(Length::Fill)).on_press(Message::Close);
     iced::widget::column![strip, below].into()
+}
+
+fn wifi_glyph(strength: u8) -> Icon {
+    match strength {
+        67.. => Icon::WifiHigh,
+        34..=66 => Icon::WifiMedium,
+        _ => Icon::WifiLow,
+    }
+}
+
+fn battery_glyph(b: &services::power::Battery) -> Icon {
+    if b.charging {
+        return Icon::BatteryCharging;
+    }
+    match b.percent {
+        90.. => Icon::BatteryFull,
+        60..=89 => Icon::BatteryHigh,
+        30..=59 => Icon::BatteryMedium,
+        10..=29 => Icon::BatteryLow,
+        _ => Icon::BatteryEmpty,
+    }
+}
+
+/// "80% · 2 h 10 min left", "Charging · 45 min to full", "Fully charged".
+fn battery_words(b: &services::power::Battery) -> String {
+    let time = |m: u32| if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") };
+    match (b.full, b.charging, b.minutes_left) {
+        (true, _, _) => "Fully charged".to_string(),
+        (_, true, Some(m)) => format!("{}% · charging, {} to full", b.percent, time(m)),
+        (_, true, None) => format!("{}% · charging", b.percent),
+        (_, false, Some(m)) => format!("{}% · {} left", b.percent, time(m)),
+        (_, false, None) => format!("{}%", b.percent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_reads_naturally() {
+        let b = |percent, charging, full, minutes_left| services::power::Battery { percent, charging, full, minutes_left };
+        assert_eq!(battery_words(&b(80, false, false, Some(130))), "80% · 2 h 10 min left");
+        assert_eq!(battery_words(&b(40, true, false, Some(45))), "40% · charging, 45 min to full");
+        assert_eq!(battery_words(&b(100, false, true, None)), "Fully charged");
+        assert_eq!(battery_glyph(&b(5, false, false, None)), Icon::BatteryEmpty);
+        assert_eq!(battery_glyph(&b(50, true, false, None)), Icon::BatteryCharging);
+    }
+
+    #[test]
+    fn wifi_bars_follow_strength() {
+        assert_eq!(wifi_glyph(90), Icon::WifiHigh);
+        assert_eq!(wifi_glyph(50), Icon::WifiMedium);
+        assert_eq!(wifi_glyph(10), Icon::WifiLow);
+    }
 }

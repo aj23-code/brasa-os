@@ -1,0 +1,50 @@
+//! Live system state for Brasa's shell: the data behind the menu bar's status
+//! menus, and the actions they take.
+//!
+//! | Area      | Source                                   | Crate module |
+//! |-----------|------------------------------------------|--------------|
+//! | Network   | NetworkManager (D-Bus, system bus)       | `network`    |
+//! | Bluetooth | BlueZ (D-Bus, system bus)                | `bluetooth`  |
+//! | Sound     | PipeWire through WirePlumber's `wpctl`   | `sound`      |
+//! | Battery   | UPower and power-profiles-daemon (D-Bus) | `power`      |
+//! | Media     | MPRIS players (D-Bus, session bus)       | `media`      |
+//!
+//! [`watch`] gives one stream of [`Update`]s: each area sends its full state
+//! when it starts and again whenever it changes (D-Bus signals, with a slow
+//! timer as a fallback; sound is polled). Each area's actions are async
+//! functions in its module. A missing service (no BlueZ, no battery) is simply
+//! reported as absent, never as an error.
+
+pub mod bluetooth;
+pub mod media;
+pub mod network;
+pub mod power;
+pub mod sound;
+mod util;
+
+use futures::{channel::mpsc, Stream, StreamExt};
+
+/// A fresh state for one area.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Network(network::State),
+    Bluetooth(bluetooth::State),
+    Sound(sound::State),
+    Power(power::State),
+    Media(media::State),
+}
+
+/// Every area's state, now and on each change. Must be polled on a tokio
+/// runtime (iced's is one).
+pub fn watch() -> impl Stream<Item = Update> + Send + 'static {
+    futures::stream::once(async {
+        let (tx, rx) = mpsc::channel(32);
+        tokio::spawn(network::watch(tx.clone()));
+        tokio::spawn(bluetooth::watch(tx.clone()));
+        tokio::spawn(sound::watch(tx.clone()));
+        tokio::spawn(power::watch(tx.clone()));
+        tokio::spawn(media::watch(tx));
+        rx
+    })
+    .flatten()
+}

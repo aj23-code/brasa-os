@@ -100,7 +100,7 @@ pub fn status_header<'a, M: 'a>(look: Look, title: &'a str, switch: Option<Eleme
 }
 
 /// A section label inside a status menu ("Output", "Devices").
-pub fn status_label<'a, M: 'a>(look: Look, words: &'a str) -> Element<'a, M> {
+pub fn status_label<'a, M: 'a>(look: Look, words: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, M> {
     container(styled(words, type_scale::FOOTNOTE).color(look.theme.palette().text.on_glass))
         .padding([space::XS, space::SM])
         .into()
@@ -108,7 +108,14 @@ pub fn status_label<'a, M: 'a>(look: Look, words: &'a str) -> Element<'a, M> {
 
 /// A choice in a status menu: an icon, a name, optional detail on the right,
 /// and a tick when it is the one in use (the network, the output device).
-pub fn status_choice<'a, M: Clone + 'a>(look: Look, glyph: Icon, label: &'a str, detail: Option<&'a str>, chosen: bool, on_press: M) -> Button<'a, M> {
+pub fn status_choice<'a, M: Clone + 'a>(
+    look: Look,
+    glyph: Icon,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    detail: Option<impl iced::widget::text::IntoFragment<'a>>,
+    chosen: bool,
+    on_press: M,
+) -> Button<'a, M> {
     let mode = look.theme;
     let p = mode.palette();
     let mut line = row![
