@@ -48,6 +48,10 @@ pub struct WindowData {
     pub hover: Option<Button>,
     pub pressed: Option<Button>,
     pub titlebar: Option<TitleBar>,
+    /// Set while the window sits where the compositor put it (the size it was
+    /// placed at): if the app then changes size, it is centred again. Cleared
+    /// once the user moves or resizes it.
+    pub auto_placed: Option<Size<i32, Logical>>,
     /// The window's shadow, kept so the damage tracker sees the same element.
     pub shadow: Option<(crate::render::ShadowKey, smithay::backend::renderer::gles::element::PixelShaderElement)>,
 }
@@ -121,10 +125,13 @@ pub fn new_toplevel(state: &mut Brasa, surface: ToplevelSurface) {
             });
             WindowData::with(&window, |d| d.fullscreen = true);
         }
-    } else {
-        // Tell the app it is tiled on no side, so it draws its normal floating look.
+    } else if let Some(output) = state.active_output().or_else(|| state.space.outputs().next().cloned()) {
+        // The largest size it should open at: the free area below a title bar.
+        // Apps that remember a bigger size (Firefox) keep to it.
+        let area = usable_area(state, &output);
         surface.with_pending_state(|s| {
             s.states.unset(xdg_toplevel::State::Fullscreen);
+            s.bounds = Some(Size::from((area.size.w, (area.size.h - TITLEBAR_HEIGHT).max(1))));
         });
     }
     state.unmapped.push(window);
@@ -200,6 +207,7 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
         if changed && is_maximized(&window) {
             fit_maximized(state, &window);
         }
+        replace_if_resized(state, &window);
         return;
     }
 
@@ -253,8 +261,8 @@ fn place_window(state: &mut Brasa, window: &Window) {
     let area = usable_area(state, &output);
     let mut size = window.geometry().size;
     let top = top_decoration_height(window);
-    // Too big for the free area: ask the app to fit (it may refuse; then it
-    // starts at the area's corner).
+    // Too big for the free area: ask the app to fit. It may refuse; then it
+    // starts at the area's corner.
     let fit = Size::<i32, Logical>::from((size.w.min(area.size.w), size.h.min(area.size.h - top)));
     if fit != size {
         let toplevel = window.toplevel().unwrap();
@@ -262,25 +270,57 @@ fn place_window(state: &mut Brasa, window: &Window) {
         toplevel.send_pending_configure();
         size = fit;
     }
+    let loc = placement(state, window, area, size, top);
+    WindowData::with(window, |d| d.auto_placed = Some(size));
+    state.space.map_element(window.clone(), loc, true);
+}
+
+/// Where a floating window of a size goes: centred in the free area, stepping
+/// down and right past windows already there, and never above or left of the
+/// area (so the title bar stays reachable).
+fn placement(state: &Brasa, window: &Window, area: Rectangle<i32, Logical>, size: Size<i32, Logical>, top: i32) -> Point<i32, Logical> {
     let mut loc = Point::<i32, Logical>::from((
         area.loc.x + (area.size.w - size.w) / 2,
         area.loc.y + top + (area.size.h - size.h - top) / 2,
     ));
-    let start = loc;
-    for _ in 0..12 {
-        let taken = state.space.elements().any(|w| state.space.element_location(w) == Some(loc));
-        if !taken {
-            break;
-        }
-        loc += Point::from((32, 32));
-        // Cascading off the bottom or right: start again from the top left.
-        if loc.x + size.w > area.loc.x + area.size.w || loc.y + size.h > area.loc.y + area.size.h {
-            loc = Point::from((area.loc.x + (loc.x - start.x) % 96 + 16, area.loc.y + top + 16));
+    // A window filling (or overflowing) the area doesn't cascade.
+    let fills = size.w >= area.size.w || size.h + top >= area.size.h;
+    if !fills {
+        let start = loc;
+        for _ in 0..12 {
+            let taken = state.space.elements().any(|w| w != window && state.space.element_location(w) == Some(loc));
+            if !taken {
+                break;
+            }
+            loc += Point::from((32, 32));
+            // Cascading off the bottom or right: start again from the top left.
+            if loc.x + size.w > area.loc.x + area.size.w || loc.y + size.h > area.loc.y + area.size.h {
+                loc = Point::from((area.loc.x + (loc.x - start.x) % 96 + 16, area.loc.y + top + 16));
+            }
         }
     }
     loc.x = loc.x.max(area.loc.x);
     loc.y = loc.y.max(area.loc.y + top);
-    state.space.map_element(window.clone(), loc, true);
+    loc
+}
+
+/// A window the compositor placed changed size before anyone moved it (an app
+/// that picks its own size after the first frame): centre it again.
+fn replace_if_resized(state: &mut Brasa, window: &Window) {
+    let placed = WindowData::with(window, |d| d.auto_placed);
+    let Some(placed) = placed else { return };
+    if is_maximized(window) || is_fullscreen(window) {
+        return;
+    }
+    let size = window.geometry().size;
+    if size == placed || size.w <= 0 || size.h <= 0 {
+        return;
+    }
+    let Some(output) = output_for_window(state, window) else { return };
+    let area = usable_area(state, &output);
+    let loc = placement(state, window, area, size, top_decoration_height(window));
+    WindowData::with(window, |d| d.auto_placed = Some(size));
+    state.space.map_element(window.clone(), loc, false);
 }
 
 pub fn focus_window(state: &mut Brasa, window: &Window, serial: Serial) {

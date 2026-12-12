@@ -748,6 +748,7 @@ impl Brasa {
             crate::shell::unmaximize_under_pointer(self, window, pointer.current_location());
         }
         let Some(initial) = self.space.element_location(window) else { return };
+        WindowData::with(window, |d| d.auto_placed = None);
         let grab = MoveSurfaceGrab { start_data, window: window.clone(), initial_window_location: initial };
         pointer.set_grab(self, grab, serial.unwrap_or_else(|| SERIAL_COUNTER.next_serial()), Focus::Clear);
     }
@@ -759,6 +760,7 @@ impl Brasa {
             return;
         }
         let Some(loc) = self.space.element_location(window) else { return };
+        WindowData::with(window, |d| d.auto_placed = None);
         let size = window.geometry().size;
         let toplevel = window.toplevel().unwrap();
         toplevel.with_pending_state(|state| state.states.set(xdg_toplevel::State::Resizing));
