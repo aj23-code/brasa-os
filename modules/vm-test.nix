@@ -103,6 +103,7 @@
     brasa.compositor.startup = [
       "kindling-panel-test bar"
       "kindling-panel-test dock"
+      "kindling-panel-test notifications"
       "foot"
     ];
 

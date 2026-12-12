@@ -36,15 +36,16 @@ pub struct App {
     pub ids: Vec<String>,
 }
 
-impl App {
-    pub fn icon<'a, M: 'a>(&self, mode: Mode, size: f32) -> Element<'a, M> {
-        match &self.icon {
+impl AppIcon {
+    /// The icon at `size`; a missing one is a plain tile with `fallback` on it.
+    pub fn view<'a, M: 'a>(&self, mode: Mode, size: f32, fallback: Icon) -> Element<'a, M> {
+        match self {
             AppIcon::Svg(path) => svg(svg::Handle::from_path(path)).width(size).height(size).into(),
             AppIcon::Raster(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
             AppIcon::Missing => {
                 let p = mode.palette();
-                let (glyph, fill, fg) = (Icon::Settings, p.control_hover, p.text.primary);
-                container(icon(glyph, Weight::Fill, size * 0.55, fg))
+                let (fill, fg) = (p.control_hover, p.text.primary);
+                container(icon(fallback, Weight::Fill, size * 0.55, fg))
                     .width(size)
                     .height(size)
                     .center(Length::Fill)
@@ -56,6 +57,12 @@ impl App {
                     .into()
             }
         }
+    }
+}
+
+impl App {
+    pub fn icon<'a, M: 'a>(&self, mode: Mode, size: f32) -> Element<'a, M> {
+        self.icon.view(mode, size, Icon::Settings)
     }
 
     /// Whether a window's app id belongs to this app.
@@ -138,6 +145,27 @@ pub fn app_for_window(app_id: &str) -> App {
     app_from_desktop(&format!("{app_id}.desktop"))
         .or_else(|| app_from_desktop(&format!("{}.desktop", app_id.to_lowercase())))
         .unwrap_or_else(|| App { exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
+}
+
+/// A notification's icon: its icon name or file, else its app's desktop-file
+/// icon, else one named after the app.
+pub fn notification_icon(icon: &str, desktop_entry: &str, app: &str) -> AppIcon {
+    let from_entry = |id: &str| {
+        (!id.is_empty())
+            .then(|| read_desktop(&format!("{id}.desktop")).or_else(|| read_desktop(&format!("{}.desktop", id.to_lowercase()))))
+            .flatten()
+            .map(|d| find_icon(&d.icon))
+    };
+    [
+        (!icon.is_empty()).then(|| find_icon(icon)),
+        from_entry(desktop_entry),
+        from_entry(icon),
+        (!app.is_empty()).then(|| find_icon(&app.to_lowercase())),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|i| !matches!(i, AppIcon::Missing))
+    .unwrap_or(AppIcon::Missing)
 }
 
 fn find_icon(name: &str) -> AppIcon {

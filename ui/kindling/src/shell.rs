@@ -147,3 +147,94 @@ pub fn status_choice<'a, M: Clone + 'a>(
             }
         })
 }
+
+/// Width of a notification popup, in desk px.
+pub const NOTIFICATION_WIDTH: f32 = 360.0;
+/// Size of the app icon or picture in a notification.
+pub const NOTIFICATION_ICON: f32 = 32.0;
+
+/// What a notification shows. Text is plain; the caller shortens long text.
+pub struct Notice<'a, M> {
+    /// The app icon or the picture sent with it, `NOTIFICATION_ICON` square.
+    pub icon: Element<'a, M>,
+    pub app: &'a str,
+    /// "now", "5 min", "14:02".
+    pub when: String,
+    pub summary: &'a str,
+    pub body: String,
+    /// Buttons under the text (Reply, Mark as read...).
+    pub actions: Vec<(&'a str, M)>,
+    pub on_close: M,
+}
+
+/// A notification's content: icon; app name, time and close button; title;
+/// text; action buttons. Placed in a popup card or a Notifications menu entry.
+pub fn notice<'a, M: Clone + 'a>(look: Look, n: Notice<'a, M>) -> Element<'a, M> {
+    let mode = look.theme;
+    let p = mode.palette();
+    let mut title_font = type_scale::LABEL.font();
+    title_font.weight = iced::font::Weight::Semibold;
+    let close = btn::Button::new(container(icon(Icon::Close, Weight::Bold, 10.0, p.text.on_glass)).center(Length::Fill))
+        .width(18)
+        .height(18)
+        .padding(0)
+        .on_press(n.on_close)
+        .style(move |_theme, status| {
+            let p = mode.palette();
+            let hovered = matches!(status, btn::Status::Hovered | btn::Status::Pressed);
+            btn::Style {
+                background: Some(Background::Color(if hovered { p.control_hover } else { Color::TRANSPARENT })),
+                text_color: p.text.primary,
+                border: border::rounded(radius::PILL),
+                ..btn::Style::default()
+            }
+        });
+    let top = row![
+        styled(format!("{} · {}", n.app, n.when), type_scale::CAPTION).color(p.text.on_glass),
+        Space::new().width(Length::Fill),
+        close,
+    ]
+    .spacing(space::XS)
+    .align_y(Alignment::Center);
+    let mut text = column![top, styled(n.summary, type_scale::LABEL).font(title_font)].spacing(2);
+    if !n.body.is_empty() {
+        text = text.push(styled(n.body, type_scale::FOOTNOTE));
+    }
+    if !n.actions.is_empty() {
+        let buttons = n.actions.into_iter().fold(row![].spacing(space::XS), |r, (label, m)| {
+            r.push(crate::components::button(look, crate::ButtonKind::Secondary, label, m))
+        });
+        text = text.push(container(buttons).padding(iced::Padding { top: space::XS, ..Default::default() }));
+    }
+    row![container(n.icon).width(NOTIFICATION_ICON).height(NOTIFICATION_ICON), text.width(Length::Fill)]
+        .spacing(space::SM)
+        .into()
+}
+
+/// A notification popup: a regular-glass card at the top right of the screen.
+pub fn notification_popup<'a, M: 'a>(look: Look, content: impl Into<Element<'a, M>>) -> Container<'a, M> {
+    container(content)
+        .padding(space::MD)
+        .width(NOTIFICATION_WIDTH)
+        .clip(true)
+        .style(glass_style(look.theme, Material::Regular, radius::LG))
+}
+
+/// A notification in the Notifications menu; pressing it opens it.
+pub fn notification_entry<'a, M: Clone + 'a>(look: Look, content: impl Into<Element<'a, M>>, on_press: M) -> Button<'a, M> {
+    let mode = look.theme;
+    btn::Button::new(content)
+        .width(Length::Fill)
+        .padding(space::SM)
+        .on_press(on_press)
+        .style(move |_theme, status| {
+            let p = mode.palette();
+            let hovered = matches!(status, btn::Status::Hovered | btn::Status::Pressed);
+            btn::Style {
+                background: Some(Background::Color(if hovered { p.control_hover } else { Color::TRANSPARENT })),
+                text_color: p.text.primary,
+                border: border::rounded(radius::concentric(radius::LG, space::SM)),
+                ..btn::Style::default()
+            }
+        })
+}

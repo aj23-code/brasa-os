@@ -101,6 +101,7 @@ icons! {
     WiredOff => "network-slash",
     BluetoothOff => "bluetooth-slash",
     Pictures => "image",
+    Close => "x",
 }
 
 /// An icon at `size` desk px, drawn in `color`.

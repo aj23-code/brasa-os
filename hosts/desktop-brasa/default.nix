@@ -15,5 +15,6 @@
   programs.firefox.enable = true;
   # Drives the compositor's window list from a terminal (wlrctl toplevel list,
   # minimize, focus), to test what the dock does without clicking.
-  environment.systemPackages = [ pkgs.wlrctl ];
+  # notify-send sends test notifications to the popups.
+  environment.systemPackages = [ pkgs.wlrctl pkgs.libnotify ];
 }

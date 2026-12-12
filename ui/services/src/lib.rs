@@ -8,6 +8,7 @@
 //! | Sound     | PipeWire through WirePlumber's `wpctl`   | `sound`      |
 //! | Battery   | UPower and power-profiles-daemon (D-Bus) | `power`      |
 //! | Media     | MPRIS players (D-Bus, session bus)       | `media`      |
+//! | Notifications | Brasa's own server (D-Bus, session bus) | `notifications` |
 //!
 //! [`watch`] gives one stream of [`Update`]s: each area sends its full state
 //! when it starts and again whenever it changes (D-Bus signals, with a slow
@@ -18,6 +19,7 @@
 pub mod bluetooth;
 pub mod media;
 pub mod network;
+pub mod notifications;
 pub mod power;
 pub mod sound;
 mod util;
@@ -32,6 +34,7 @@ pub enum Update {
     Sound(sound::State),
     Power(power::State),
     Media(media::State),
+    Notifications(notifications::State),
 }
 
 /// Every area's state, now and on each change. Must be polled on a tokio
@@ -43,7 +46,8 @@ pub fn watch() -> impl Stream<Item = Update> + Send + 'static {
         tokio::spawn(bluetooth::watch(tx.clone()));
         tokio::spawn(sound::watch(tx.clone()));
         tokio::spawn(power::watch(tx.clone()));
-        tokio::spawn(media::watch(tx));
+        tokio::spawn(media::watch(tx.clone()));
+        tokio::spawn(notifications::watch(tx));
         rx
     })
     .flatten()

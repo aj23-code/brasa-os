@@ -2,8 +2,9 @@
 //! as layer-shell surfaces. It runs on any compositor with wlr-layer-shell,
 //! including KDE Plasma, so iced can be tried before Brasa's compositor exists.
 //!
-//! Usage: kindling-panel-test bar | dock | pill
-//!        bar: the Blaze/Forge menu bar; pill: the Spark/couch status pill
+//! Usage: kindling-panel-test bar | dock | pill | notifications
+//!        bar: the Blaze/Forge menu bar; pill: the Spark/couch status pill;
+//!        notifications: the notification server and its popups
 //! Env:   KINDLING_FONT   path to a .ttf/.otf to use as the UI font (optional)
 //!        KINDLING_FONT_FAMILY  its family name (default "Inter")
 //!        KINDLING_DOCK_MARGIN  gap under the dock in px (default 12)
@@ -16,7 +17,7 @@
 //!                           kindling.demo=N, so the test VM can turn it on.
 
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use iced::widget::{row, Space};
@@ -27,13 +28,14 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use kindling::metrics::{text as type_scale, UI_FAMILY};
 use kindling::icons::{self, Weight};
-use kindling::{icon, space, Icon, Mode, SizeMode};
+use kindling::{icon, space, Icon, Look, Mode, SizeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     Bar,
     Pill,
     Dock,
+    Notifications,
 }
 
 /// Which dropdown hangs off the menu bar.
@@ -50,9 +52,14 @@ enum Dropdown {
 
 /// Height of the bar surface while a dropdown is open (bar plus dropdown room).
 const BAR_OPEN_HEIGHT: f32 = 340.0;
+/// The Notifications menu is taller.
+const NOTES_OPEN_HEIGHT: f32 = 470.0;
+/// Notifications listed in the menu.
+const NOTES_SHOWN: usize = 3;
 
 mod apps;
 mod hardware;
+mod popups;
 mod toplevels;
 
 use apps::App;
@@ -78,8 +85,14 @@ struct Panel {
     sound: services::sound::State,
     power: services::power::State,
     media: services::media::State,
+    notes: services::notifications::State,
+    /// Icons for `notes.items`, found once per update.
+    note_icons: Vec<apps::AppIcon>,
     /// The slider position while dragging, ahead of PipeWire's answer.
     volume_drag: Option<f32>,
+    /// Notification popups, newest first, and the server behind them.
+    popups: Vec<popups::Popup>,
+    server: Option<services::notifications::Handle>,
     /// Menu demo: seconds per menu, and seconds counted so far.
     demo: Option<u32>,
     demo_clock: u32,
@@ -112,6 +125,16 @@ enum Message {
     Output(u32),
     Profile(String),
     Media(services::media::Command),
+    /// From the notification server (popups part).
+    Notes(services::notifications::Event),
+    PopupOpen(u32),
+    PopupAction(u32, String),
+    PopupClose(u32),
+    PopupHover(u32, bool),
+    /// The bar's Notifications menu: open entry `.0`, dismiss one, clear all.
+    NoteOpen(usize),
+    NoteDismiss(u32),
+    NotesClear,
 }
 
 /// Settings apps for each area, best first (Brasa's own Settings app comes later).
@@ -125,8 +148,9 @@ fn main() -> Result<(), iced_layershell::Error> {
         Some("bar") => Part::Bar,
         Some("pill") => Part::Pill,
         Some("dock") => Part::Dock,
+        Some("notifications") => Part::Notifications,
         _ => {
-            eprintln!("usage: kindling-panel-test bar | dock | pill");
+            eprintln!("usage: kindling-panel-test bar | dock | pill | notifications");
             std::process::exit(2);
         }
     };
@@ -183,6 +207,17 @@ fn main() -> Result<(), iced_layershell::Error> {
             start_mode: StartMode::Active,
             ..LayerShellSettings::default()
         },
+        // Top right, under the bar (exclusive zone 0 keeps it clear of the
+        // bar's). One pixel tall until a notification arrives.
+        Part::Notifications => LayerShellSettings {
+            anchor: Anchor::Top | Anchor::Right,
+            layer: Layer::Overlay,
+            size: Some((px(popups::surface_size(&[], Look::default()).0), 1)),
+            exclusive_zone: 0,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            start_mode: StartMode::Active,
+            ..LayerShellSettings::default()
+        },
     };
 
     let mut settings = Settings {
@@ -223,7 +258,11 @@ fn main() -> Result<(), iced_layershell::Error> {
                 sound: Default::default(),
                 power: Default::default(),
                 media: Default::default(),
+                notes: Default::default(),
+                note_icons: Vec::new(),
                 volume_drag: None,
+                popups: Vec::new(),
+                server: None,
                 demo: demo_seconds(),
                 demo_clock: 0,
             }
@@ -241,10 +280,15 @@ fn main() -> Result<(), iced_layershell::Error> {
     .subscription(|state: &Panel| {
         let every = if state.part == Part::Dock && state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
         let tick = iced::time::every(every).map(|_| Message::Tick);
-        if state.part == Part::Bar {
-            iced::Subscription::batch([tick, iced::Subscription::run(service_updates)])
-        } else {
-            tick
+        match state.part {
+            Part::Bar => iced::Subscription::batch([tick, iced::Subscription::run(service_updates)]),
+            // Popups count down only while there are some.
+            Part::Notifications if state.popups.is_empty() => iced::Subscription::run(notification_events),
+            Part::Notifications => iced::Subscription::batch([
+                iced::Subscription::run(notification_events),
+                iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
+            ]),
+            _ => tick,
         }
     })
     .settings(settings)
@@ -255,6 +299,12 @@ fn main() -> Result<(), iced_layershell::Error> {
 fn service_updates() -> impl futures::Stream<Item = Message> {
     use futures::StreamExt;
     services::watch().map(Message::Service)
+}
+
+/// The notification server's events, for the popups.
+fn notification_events() -> impl futures::Stream<Item = Message> {
+    use futures::StreamExt;
+    services::notifications::serve().map(Message::Notes)
 }
 
 /// Run an action, then report back.
@@ -301,6 +351,19 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                         panel.dropdown = ORDER[(at + 1) % ORDER.len()];
                         return resize_bar(panel);
                     }
+                }
+            }
+            if panel.part == Part::Notifications {
+                let now = Instant::now();
+                let gone: Vec<u32> =
+                    panel.popups.iter().filter(|p| !p.hovered && p.until.is_some_and(|u| u <= now)).map(|p| p.n.id).collect();
+                if !gone.is_empty() {
+                    panel.popups.retain(|p| !gone.contains(&p.n.id));
+                    let mut tasks = vec![resize_popups(panel)];
+                    if let Some(server) = &panel.server {
+                        tasks.extend(gone.into_iter().map(|id| act(server.clone().expired(id))));
+                    }
+                    return Task::batch(tasks);
                 }
             }
             if panel.part == Part::Dock {
@@ -356,14 +419,76 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             }
             return resize_bar(panel);
         }
-        Message::Quiet(v) => panel.quiet = v,
+        Message::Quiet(v) => {
+            panel.quiet = v;
+            return act(services::notifications::set_quiet(v));
+        }
         Message::Service(update) => match update {
             services::Update::Network(s) => panel.net = s,
             services::Update::Bluetooth(s) => panel.bt = s,
             services::Update::Sound(s) => panel.sound = s,
             services::Update::Power(s) => panel.power = s,
             services::Update::Media(s) => panel.media = s,
+            services::Update::Notifications(s) => {
+                panel.note_icons = s.items.iter().take(NOTES_SHOWN).map(|i| apps::notification_icon(&i.icon, "", &i.app)).collect();
+                panel.quiet = s.quiet;
+                panel.notes = s;
+            }
         },
+        Message::Notes(event) => {
+            use services::notifications::Event;
+            match event {
+                Event::Ready(server) => panel.server = Some(server),
+                Event::Show(n) => match panel.popups.iter_mut().find(|p| p.n.id == n.id) {
+                    Some(p) => *p = popups::Popup::new(n),
+                    None => {
+                        panel.popups.insert(0, popups::Popup::new(n));
+                        panel.popups.truncate(popups::MAX);
+                    }
+                },
+                Event::Close(id) => panel.popups.retain(|p| p.n.id != id),
+            }
+            return resize_popups(panel);
+        }
+        Message::PopupOpen(id) => {
+            let (Some(server), Some(p)) = (panel.server.clone(), panel.popups.iter().find(|p| p.n.id == id)) else { return Task::none() };
+            if p.n.has_default() {
+                // The server closes it (unless it is resident).
+                return act(server.invoke(id, "default".into()));
+            }
+            // Nothing to open: the click just puts it away (it stays in the menu).
+            panel.popups.retain(|p| p.n.id != id);
+            return Task::batch([resize_popups(panel), act(server.expired(id))]);
+        }
+        Message::PopupAction(id, key) => {
+            if let Some(server) = panel.server.clone() {
+                return act(server.invoke(id, key));
+            }
+        }
+        Message::PopupClose(id) => {
+            if let Some(server) = panel.server.clone() {
+                return act(server.dismiss(id));
+            }
+        }
+        Message::PopupHover(id, inside) => {
+            if let Some(p) = panel.popups.iter_mut().find(|p| p.n.id == id) {
+                p.hovered = inside;
+                // Leaving gives a moment to read before it goes.
+                if !inside {
+                    p.until = p.until.map(|u| u.max(Instant::now() + Duration::from_secs(2)));
+                }
+            }
+        }
+        Message::NoteOpen(i) => {
+            let Some(item) = panel.notes.items.get(i) else { return Task::none() };
+            if item.clickable {
+                panel.dropdown = None;
+                return Task::batch([resize_bar(panel), act(services::notifications::open(item.id))]);
+            }
+            return act(services::notifications::dismiss(item.id));
+        }
+        Message::NoteDismiss(id) => return act(services::notifications::dismiss(id)),
+        Message::NotesClear => return act(services::notifications::clear()),
         Message::Done => {}
         Message::WifiEnabled(on) => return act(services::network::set_wifi_enabled(on)),
         Message::Network(r, n) => {
@@ -433,8 +558,19 @@ fn demo_seconds() -> Option<u32> {
 /// Grows the bar surface to make room for an open dropdown, or shrinks it back.
 fn resize_bar(panel: &Panel) -> Task<Message> {
     let scale = panel.size_mode.scale();
-    let height = if panel.dropdown.is_some() { BAR_OPEN_HEIGHT } else { kindling::shell::MENU_BAR };
+    let height = match panel.dropdown {
+        None => kindling::shell::MENU_BAR,
+        Some(Dropdown::Notifications) => NOTES_OPEN_HEIGHT,
+        Some(_) => BAR_OPEN_HEIGHT,
+    };
     Task::done(Message::SizeChange((0, (height * scale).round() as u32)))
+}
+
+/// Fits the popups surface to its cards.
+fn resize_popups(panel: &Panel) -> Task<Message> {
+    let scale = panel.size_mode.scale();
+    let (w, h) = popups::surface_size(&panel.popups, Look::new(panel.mode, panel.size_mode));
+    Task::done(Message::SizeChange(((w * scale).round() as u32, (h * scale).round().max(1.0) as u32)))
 }
 
 fn view(panel: &Panel) -> Element<'_, Message> {
@@ -442,6 +578,7 @@ fn view(panel: &Panel) -> Element<'_, Message> {
         Part::Bar => bar(panel),
         Part::Pill => pill(panel),
         Part::Dock => dock(panel),
+        Part::Notifications => popups::view(&panel.popups, Look::new(panel.mode, panel.size_mode)),
     }
 }
 
@@ -480,7 +617,6 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
 fn bar(panel: &Panel) -> Element<'_, Message> {
     use kindling::components as k;
     use kindling::shell::{self, bar_app_name, bar_icon, bar_item, status_choice, status_header, status_label, status_menu};
-    use kindling::Look;
     use services::network::Link;
 
     let look = Look::new(panel.mode, panel.size_mode);
@@ -542,7 +678,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     if let Some(b) = battery {
         status.push((Dropdown::Battery, battery_glyph(b)));
     }
-    status.push((Dropdown::Notifications, Icon::Notifications));
+    status.push((Dropdown::Notifications, if panel.quiet { Icon::DoNotDisturb } else { Icon::Notifications }));
 
     let mut right = row![].spacing(space::XS).align_y(Alignment::Center);
     for (which, glyph) in &status {
@@ -710,16 +846,42 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
             items.push(settings_item("Bluetooth settings", BLUETOOTH_SETTINGS));
             status_menu(look, items).into()
         }
-        Dropdown::Notifications => status_menu(
-            look,
-            vec![
-                status_header(look, "Do not disturb", Some(k::toggle(look, panel.quiet, Message::Quiet).into())),
-                status_label(look, "No new notifications"),
-                k::menu_separator(look),
-                settings_item("Notification settings", SETTINGS),
-            ],
-        )
-        .into(),
+        Dropdown::Notifications => {
+            use kindling::shell::{notice, notification_entry, Notice, NOTIFICATION_ICON};
+            let notes = &panel.notes.items;
+            let mut items = vec![status_header(look, "Do not disturb", Some(k::toggle(look, panel.quiet, Message::Quiet).into()))];
+            if notes.is_empty() {
+                items.push(status_label(look, "No notifications"));
+            }
+            for (i, item) in notes.iter().take(NOTES_SHOWN).enumerate() {
+                let picture = match panel.note_icons.get(i) {
+                    Some(icon) => icon.view(panel.mode, NOTIFICATION_ICON, Icon::Notifications),
+                    None => apps::AppIcon::Missing.view(panel.mode, NOTIFICATION_ICON, Icon::Notifications),
+                };
+                let content = notice(
+                    look,
+                    Notice {
+                        icon: picture,
+                        app: if item.app.is_empty() { "Notification" } else { &item.app },
+                        when: popups::when(item.received, panel.now),
+                        summary: &item.summary,
+                        body: popups::clip_lines(&item.body, 30, 2),
+                        actions: Vec::new(),
+                        on_close: Message::NoteDismiss(item.id),
+                    },
+                );
+                items.push(notification_entry(look, content, Message::NoteOpen(i)).into());
+            }
+            if notes.len() > NOTES_SHOWN {
+                items.push(status_label(look, format!("{} more", notes.len() - NOTES_SHOWN)));
+            }
+            if !notes.is_empty() {
+                items.push(k::menu_item(look, "Clear all", None, false, false, Message::NotesClear).into());
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("Notification settings", SETTINGS));
+            status_menu(look, items).into()
+        }
     };
 
     // Drop each menu under its own icon. Distance from the screen's right edge to
