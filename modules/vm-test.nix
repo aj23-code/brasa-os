@@ -20,6 +20,7 @@
     # (qemu-vm's own modules are kept.)
     boot.initrd.kernelModules = lib.mkForce [
       "bochs"
+      "virtio_gpu" # when vm.sh gives the VM this machine's GPU
       "dm_mod"
       "virtio_balloon"
       "virtio_console"
@@ -44,11 +45,10 @@
       TTYPath = "/dev/ttyS0";
       MaxLevelConsole = "info";
     };
-    # The VM has no GPU: wgpu on its software Vulkan (lavapipe) draws Kindling's
-    # panels half-finished under load (its OpenGL path is worse), so iced apps use
-    # iced's CPU renderer here. It has no transparency: the dock's clear shelf
-    # shows as a dark box in this VM only.
-    environment.sessionVariables.ICED_BACKEND = lib.mkIf (config.brasa.session == "brasa") "tiny-skia";
+    # With vm.sh's virtual GPU, wgpu's Vulkan path (Venus) smears changing text in
+    # Kindling's panels; its OpenGL path (virgl) is the mature one. Without a GPU
+    # the session switches iced to its CPU renderer instead (brasa-session.nix).
+    environment.sessionVariables.WGPU_BACKEND = lib.mkIf (config.brasa.session == "brasa") "gl";
     brasa.compositor.startup = [
       "kindling-panel-test bar"
       "kindling-panel-test dock"

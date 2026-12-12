@@ -15,7 +15,11 @@
 # Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
 #        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
 #        BRASA_VM_KERNEL_PARAMS    extra kernel command line for this boot, e.g. plymouth.debug=stream:/dev/ttyS0
-# The VM is software-rendered and starts from a clean disk every time. It cannot test HDR, VRR or GPU performance.
+#        BRASA_VM_GPU              auto (default): draw with this machine's GPU through a virtual GPU (virtio-gpu:
+#                                  OpenGL via virgl, Vulkan via Venus), preferring an AMD card; none: software
+#                                  rendering (the plain virtual VGA card); or a render node such as /dev/dri/renderD129
+# With a GPU the VM renders on the real card, but it still cannot test HDR, VRR or real display output. It starts
+# from a clean disk every time.
 # Each start keeps only the current VM and garbage-collects the rest of the brasa-nix store (log: /tmp/gc.log
 # in the container), so old multi-GB VM images don't pile up.
 set -euo pipefail
@@ -25,29 +29,57 @@ IMAGE="${BRASA_NIX_IMAGE:-docker.io/nixos/nix:latest}"
 NAME=brasa-vm
 PORT="${BRASA_VNC_PORT:-5900}"
 HOST="${BRASA_VM_HOST:-desktop}"
-TOOLS='nix shell --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm -c'
+TOOLS='nix shell --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm nixpkgs#gtk-vnc -c'
 NIX_SETTINGS=$'experimental-features = nix-command flakes\nkeep-outputs = true\nkeep-derivations = true'
 
 die() { echo "vm.sh: $*" >&2; exit 1; }
 command -v podman >/dev/null || die "podman not found"
 running() { podman container exists "$NAME" 2>/dev/null; }
 
+# The render node the VM draws with: BRASA_VM_GPU, or the first AMD card (then any
+# card) this user can open. Prints nothing for software rendering.
+pick_gpu() {
+    local want="${BRASA_VM_GPU:-auto}" node fallback=""
+    case "$want" in
+        none) return ;;
+        /dev/*) [[ -r $want && -w $want ]] || die "can't open $want"; echo "$want"; return ;;
+        auto) ;;
+        *) die "BRASA_VM_GPU must be auto, none or a /dev/dri/renderD* path" ;;
+    esac
+    for node in /dev/dri/renderD*; do
+        [[ -r $node && -w $node ]] || continue
+        local driver
+        driver=$(basename "$(readlink -f "/sys/class/drm/${node##*/}/device/driver")" 2>/dev/null || true)
+        [[ $driver == amdgpu ]] && { echo "$node"; return; }
+        [[ -z $fallback ]] && fallback=$node
+    done
+    echo "$fallback"
+}
+
 start() {
     running && die "already running (./vm.sh stop first, or ./vm.sh restart)"
     [[ -w /dev/kvm ]] || echo "warning: /dev/kvm not writable, the VM will be slow" >&2
     mkdir -p "$ROOT/.cache"
-    local kvm=()
+    local kvm=() gpu
     [[ -w /dev/kvm ]] && kvm=(--device /dev/kvm)
+    gpu=$(pick_gpu)
+    [[ -n $gpu ]] && kvm+=(--device "$gpu")
+    if [[ -n $gpu ]]; then
+        echo "GPU: $gpu ($(basename "$(readlink -f "/sys/class/drm/${gpu##*/}/device/driver")" 2>/dev/null || echo unknown driver)), through virtio-gpu"
+    else
+        echo "GPU: none, software rendering"
+    fi
     podman run -d --rm --name "$NAME" "${kvm[@]}" \
         -v "$ROOT:/work" -w /work -v brasa-nix:/nix \
         -e "NIX_CONFIG=$NIX_SETTINGS" \
         -e "QEMU_KERNEL_PARAMS=${BRASA_VM_KERNEL_PARAMS:-}" \
         -e "BRASA_VM_HOST=$HOST" \
+        -e "BRASA_VM_RENDER=$gpu" \
         -p "127.0.0.1:$PORT:5900" "$IMAGE" sh -c '
 set -e
 # Root this VM (and the screenshot tools) so garbage collection keeps them...
 vm=$(nix build "path:/work#nixosConfigurations.$BRASA_VM_HOST.config.system.build.vm" --out-link /nix/var/nix/gcroots/brasa-vm --print-out-paths)
-nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm --out-link /nix/var/nix/gcroots/brasa-vm-tools
+nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm nixpkgs#gtk-vnc --out-link /nix/var/nix/gcroots/brasa-vm-tools
 # The container runs its own tools (sh, nix, CA certificates) from this same store,
 # linked from /bin, /usr/bin, /etc and /root/.nix-profile. Nix cannot see those links, so root each
 # target, or garbage collection deletes them and the container stops working.
@@ -59,9 +91,22 @@ nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm --out-link /nix/
 done
 # ...then delete everything else unused, mainly the multi-GB store images of
 # earlier VM builds. keep-outputs keeps the build inputs, so rebuilds stay fast.
+display="-display vnc=0.0.0.0:0"
+if [ -n "$BRASA_VM_RENDER" ]; then
+    # QEMU draws for the guest with the real GPU, through Mesa from the same
+    # nixpkgs, set up the way NixOS does it (/run/opengl-driver).
+    mesa=$(nix build --inputs-from path:/work nixpkgs#mesa --out-link /nix/var/nix/gcroots/brasa-vm-mesa --print-out-paths)
+    mkdir -p /run && ln -sfn "$mesa" /run/opengl-driver
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$mesa/share/glvnd/egl_vendor.d/50_mesa.json"
+    export GBM_BACKENDS_PATH="$mesa/lib/gbm"
+    export VK_ICD_FILENAMES=$(ls "$mesa"/share/vulkan/icd.d/radeon_icd.*.json "$mesa"/share/vulkan/icd.d/intel_icd.*.json 2>/dev/null | tr "\n" ":")
+    # virtio-gpu: OpenGL through virgl, Vulkan through Venus (blob memory shared
+    # with the host card). egl-headless renders offscreen; VNC shows the result.
+    display="-vga none -device virtio-vga-gl,hostmem=4G,blob=true,venus=true -display egl-headless,rendernode=$BRASA_VM_RENDER -vnc 0.0.0.0:0"
+fi
 (nix-collect-garbage > /tmp/gc.log 2>&1 &)
 cd /tmp
-QEMU_OPTS="-display vnc=0.0.0.0:0 -monitor unix:/tmp/mon,server,nowait -serial file:/tmp/serial.log" exec "$vm"/bin/run-brasa-*-vm
+QEMU_OPTS="$display -monitor unix:/tmp/mon,server,nowait -serial file:/tmp/serial.log" exec "$vm"/bin/run-brasa-*-vm
 ' >/dev/null
     echo "Building and booting (the first time takes a while)..."
     for _ in $(seq 1 300); do
@@ -87,7 +132,7 @@ set -e
 iso=$(nix build "path:/work#nixosConfigurations.$BRASA_ISO.config.system.build.isoImage" --out-link /nix/var/nix/gcroots/brasa-iso --print-out-paths)
 qemu=$(nix build --inputs-from path:/work nixpkgs#qemu_kvm --out-link /nix/var/nix/gcroots/brasa-qemu --print-out-paths)
 ovmf=$(nix build --inputs-from path:/work nixpkgs#OVMF.fd --out-link /nix/var/nix/gcroots/brasa-ovmf --print-out-paths)
-nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm --out-link /nix/var/nix/gcroots/brasa-vm-tools
+nix build --inputs-from path:/work nixpkgs#socat nixpkgs#netpbm nixpkgs#gtk-vnc --out-link /nix/var/nix/gcroots/brasa-vm-tools
 [ -f /disks/test.qcow2 ] || "$qemu"/bin/qemu-img create -f qcow2 /disks/test.qcow2 64G
 [ -f /disks/vars.fd ] || install -m 644 "$ovmf"/FV/OVMF_VARS.fd /disks/vars.fd
 accel=""; [ -e /dev/kvm ] && accel="-enable-kvm -cpu host"
@@ -120,7 +165,13 @@ for i in \$(seq 1 $n); do
     f=\$(printf '%02d' \$i)
     echo screendump /tmp/shots/\$f.ppm | socat - unix-connect:/tmp/mon >/dev/null
     sleep 0.3
-    pnmtopng /tmp/shots/\$f.ppm > /tmp/shots/\$f.png 2>/dev/null || true
+    # With the GPU on, frames never pass through QEMU's own screen copy
+    # (\"no surface\"): capture what VNC shows instead.
+    if [ -s /tmp/shots/\$f.ppm ]; then
+        pnmtopng /tmp/shots/\$f.ppm > /tmp/shots/\$f.png 2>/dev/null || true
+    else
+        gvnccapture localhost:0 /tmp/shots/\$f.png >/dev/null 2>&1 || true
+    fi
     sleep $sec
 done"
     podman cp "$NAME:/tmp/shots/." "$dir/"

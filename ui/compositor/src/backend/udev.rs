@@ -59,9 +59,10 @@ pub struct UdevData {
 
 struct Gpu {
     node: DrmNode,
-    /// Drawing in software (a VM's virtual card): no hardware planes, and every
-    /// frame drawn in full.
+    /// Every frame drawn in full (see add_gpu).
     full_redraw: bool,
+    /// No cursor or overlay planes, no direct scanout: everything composed into one buffer.
+    no_planes: bool,
     renderer: GlesRenderer,
     manager: Manager,
     outputs: HashMap<crtc::Handle, OutputSurface>,
@@ -251,8 +252,12 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
         }
     }
 
+    // Software GPUs (the plain VM card) get every frame in full: their buffer ages
+    // are unreliable. BRASA_FULL_REDRAW=1 does the same on a real GPU, to rule
+    // out damage tracking when something looks stale.
     let full_redraw = software || std::env::var_os("BRASA_FULL_REDRAW").is_some();
-    data.gpu = Some(Gpu { node, full_redraw, renderer, manager, outputs: HashMap::new(), _token: token });
+    let no_planes = software || std::env::var_os("BRASA_NO_PLANES").is_some();
+    data.gpu = Some(Gpu { node, full_redraw, no_planes, renderer, manager, outputs: HashMap::new(), _token: token });
     scan_connectors(state);
     Ok(())
 }
@@ -343,6 +348,10 @@ fn scan_connectors(state: &mut Brasa) {
         );
         match drm {
             Ok(drm) => {
+                if std::env::var_os("BRASA_DEBUG_DAMAGE").is_some() {
+                    // Tint everything that gets repainted, to see the damage.
+                    drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
+                }
                 info!(output = name, size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
                 gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), connector: info.handle(), drm, global, redraw: Redraw::Idle });
                 added.push(output);
@@ -425,13 +434,13 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     let clear = render::clear_color(theme);
     if gpu.full_redraw {
-        // Buffer ages aren't reliable on software GPUs: a fresh full-screen
-        // backdrop each frame makes the whole frame count as changed.
+        // A fresh full-screen backdrop each frame makes the whole frame count as
+        // changed, so nothing relies on buffer ages.
         elements.push(render::full_damage_backdrop(&output, clear));
     }
     // Software GPUs: compose everything into one buffer (no cursor or overlay
     // planes, no direct scanout of client buffers).
-    let flags = if gpu.full_redraw { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    let flags = if gpu.no_planes { FrameFlags::empty() } else { FrameFlags::DEFAULT };
     let result = surface.drm.render_frame(&mut gpu.renderer, &elements, clear, flags);
     let render_states = result.as_ref().ok().map(|f| f.states.clone());
     let next = match result {

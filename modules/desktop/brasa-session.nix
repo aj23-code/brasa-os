@@ -18,6 +18,12 @@ let
     export XCURSOR_PATH=''${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}
     export KINDLING_MODE=''${KINDLING_MODE:-${cfg.compositor.theme}}
     export BRASA_WALLPAPER=''${BRASA_WALLPAPER:-/run/current-system/sw/share/wallpapers/Brasa}
+    # No GPU render node (a VM without a GPU, a broken driver): Kindling apps draw
+    # on the CPU. wgpu on Mesa's software Vulkan draws them half-finished under
+    # load; iced's CPU renderer is reliable but has no transparency.
+    if ! ls /dev/dri/renderD* >/dev/null 2>&1; then
+      export ICED_BACKEND=''${ICED_BACKEND:-tiny-skia}
+    fi
     # Wayland for apps that still default to X11.
     export MOZ_ENABLE_WAYLAND=1 NIXOS_OZONE_WL=1 QT_QPA_PLATFORM="wayland;xcb" SDL_VIDEODRIVER="wayland,x11"
     # Logs go to the journal (journalctl -t brasa-compositor).
