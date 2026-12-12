@@ -27,6 +27,17 @@ impl Backend {
         }
     }
 
+    /// Glass panels get blur (and the rest of liquid glass): any GPU but a
+    /// software one, unless BRASA_NO_BLUR is set.
+    pub fn blurs(&self) -> bool {
+        let gpu = match self {
+            Backend::Udev(u) => u.has_hardware_gpu(),
+            Backend::Winit(_) => true,
+            Backend::Uninit => false,
+        };
+        gpu && std::env::var_os("BRASA_NO_BLUR").is_none()
+    }
+
     pub fn early_import(&mut self, _surface: &WlSurface) {}
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {

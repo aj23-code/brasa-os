@@ -435,6 +435,18 @@ pub fn menu_item<'a, M: Clone + 'a>(look: Look, label: &'a str, shortcut: Option
         })
 }
 
+/// A menu row that can't be chosen now (greyed, no highlight).
+pub fn menu_item_disabled<'a, M: 'a>(look: Look, label: &'a str, shortcut: Option<&'a str>) -> Element<'a, M> {
+    let muted = look.theme.palette().text.muted;
+    let mut content = row![Space::new().width(14), styled(label, type_scale::BODY).color(muted), Space::new().width(Length::Fill)]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+    if let Some(s) = shortcut {
+        content = content.push(styled(s, type_scale::FOOTNOTE).color(muted));
+    }
+    container(content).center_y(look.row()).width(Length::Fill).padding([0.0, space::SM]).into()
+}
+
 /// A thin divider between menu groups.
 pub fn menu_separator<'a, M: 'a>(look: Look) -> Element<'a, M> {
     let mode = look.theme;

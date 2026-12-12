@@ -4,9 +4,11 @@
 //! Spark game shell): the colour and glass tokens for the dark and light themes
 //! (see [`tokens`]) and the widgets built from them.
 //!
-//! Glass here is the tint, rim and top highlight only. Background blur is the
-//! compositor's job (design doc, "Desktop shell"); the tint alone keeps text
-//! readable, so a Kindling surface works on any compositor.
+//! Glass here is the tint only. Blur, backdrop toning, edge refraction and the
+//! rim light are the compositor's job (design doc, "Desktop shell"). Brasa's
+//! compositor says it does them by setting `KINDLING_GLASS=liquid` for the
+//! programs it starts; anywhere else panels use the heavier solid tint, which
+//! keeps text readable on its own, so a Kindling surface works on any compositor.
 
 pub mod components;
 pub mod icons;
@@ -31,6 +33,13 @@ pub fn styled<'a>(content: impl text::IntoFragment<'a>, style: TextStyle) -> Tex
         .font(style.font())
 }
 
+/// The compositor blurs, tones and bends what is behind glass (Brasa's sets
+/// `KINDLING_GLASS=liquid`), so glass can use its light tint.
+pub fn liquid_glass() -> bool {
+    static LIQUID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LIQUID.get_or_init(|| std::env::var("KINDLING_GLASS").as_deref() == Ok("liquid"))
+}
+
 /// Container style for a glass surface.
 pub fn glass_style(mode: Mode, material: Material, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_theme| {
@@ -38,7 +47,7 @@ pub fn glass_style(mode: Mode, material: Material, radius: f32) -> impl Fn(&Them
         let g = p.glass(material);
         container::Style {
             text_color: Some(p.text.primary),
-            background: Some(Background::Color(g.tint)),
+            background: Some(Background::Color(if liquid_glass() { g.tint } else { g.solid_tint })),
             // No outline: glass is defined by its tint, blur and shadow alone.
             // (`Glass::rim` stays in the tokens for a future compositor edge light.)
             border: Border {
@@ -46,8 +55,10 @@ pub fn glass_style(mode: Mode, material: Material, radius: f32) -> impl Fn(&Them
                 width: 0.0,
                 radius: radius.into(),
             },
+            // Liquid glass casts a lighter shadow; it also has to stay fainter
+            // than the tint, which is how the compositor tells glass from shadow.
             shadow: Shadow {
-                color: p.shadow,
+                color: if liquid_glass() { Color { a: p.shadow.a * 0.35, ..p.shadow } } else { p.shadow },
                 offset: Vector::new(0.0, 4.0),
                 blur_radius: 16.0,
             },

@@ -52,7 +52,11 @@
     # Test hardware for the bar's status menus, Brasa session only: a sound card,
     # and simulated Wi-Fi (the kernel's mac80211_hwsim makes two radios: wlan0
     # for NetworkManager, wlan1 broadcasting two test networks through hostapd).
+    # QEMU's VMware mouse (vmport) otherwise takes the pointer and its events
+    # never reach the Brasa session; with it off, VNC clicks go through the
+    # USB tablet (tools/vnc-input.py relies on this).
     virtualisation.qemu.options = lib.mkIf (config.brasa.session == "brasa") [
+      "-machine vmport=off"
       "-audiodev none,id=snd0"
       "-device intel-hda"
       "-device hda-duplex,audiodev=snd0"

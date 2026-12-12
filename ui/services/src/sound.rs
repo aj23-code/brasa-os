@@ -1,5 +1,5 @@
 //! Sound through PipeWire, using WirePlumber's `wpctl`: the default output's
-//! volume and mute, and the outputs to choose from. Polled (wpctl has no
+//! and input's volume and mute, and the outputs and inputs to choose from. Polled (wpctl has no
 //! change feed) every couple of seconds, and right after each change made here.
 
 use std::{sync::OnceLock, time::Duration};
@@ -8,6 +8,7 @@ use futures::channel::mpsc;
 use tokio::{process::Command, sync::Notify};
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -17,6 +18,11 @@ pub struct State {
     pub volume: f32,
     pub muted: bool,
     pub outputs: Vec<Output>,
+    /// Inputs (microphones); empty when there are none.
+    pub inputs: Vec<Output>,
+    /// The default input's volume and mute.
+    pub input_volume: f32,
+    pub input_muted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +45,15 @@ async fn wpctl(args: &[&str]) -> Option<String> {
 
 /// The outputs ("Sinks") under "Audio" in `wpctl status`.
 pub(crate) fn parse_sinks(status: &str) -> Vec<Output> {
+    parse_nodes(status, "Sinks:")
+}
+
+/// The inputs ("Sources") under "Audio" in `wpctl status`.
+pub(crate) fn parse_sources(status: &str) -> Vec<Output> {
+    parse_nodes(status, "Sources:")
+}
+
+fn parse_nodes(status: &str, section: &str) -> Vec<Output> {
     let mut in_audio = false;
     let mut in_sinks = false;
     let mut out = Vec::new();
@@ -55,7 +70,7 @@ pub(crate) fn parse_sinks(status: &str) -> Vec<Output> {
             continue;
         }
         if line.contains("├─") || line.contains("└─") {
-            in_sinks = line.contains("Sinks:");
+            in_sinks = line.contains(section);
             continue;
         }
         if !in_sinks {
@@ -84,11 +99,17 @@ pub(crate) fn parse_volume(text: &str) -> Option<(f32, bool)> {
 }
 
 pub async fn snapshot() -> State {
-    let outputs = wpctl(&["status"]).await.map(|s| parse_sinks(&s)).unwrap_or_default();
+    let status = wpctl(&["status"]).await.unwrap_or_default();
+    let outputs = parse_sinks(&status);
+    let inputs = parse_sources(&status);
     let volume = wpctl(&["get-volume", SINK]).await.and_then(|s| parse_volume(&s));
+    let (input_volume, input_muted) = match inputs.is_empty() {
+        true => (0.0, false),
+        false => wpctl(&["get-volume", SOURCE]).await.and_then(|s| parse_volume(&s)).unwrap_or((0.0, false)),
+    };
     match volume {
-        Some((volume, muted)) if !outputs.is_empty() => State { available: true, volume, muted, outputs },
-        _ => State { outputs, ..State::default() },
+        Some((volume, muted)) if !outputs.is_empty() => State { available: true, volume, muted, outputs, inputs, input_volume, input_muted },
+        _ => State { outputs, inputs, input_volume, input_muted, ..State::default() },
     }
 }
 
@@ -123,6 +144,17 @@ pub async fn set_muted(muted: bool) {
     run(&["set-mute", SINK, if muted { "1" } else { "0" }]).await;
 }
 
+pub async fn set_input_volume(volume: f32) {
+    let v = format!("{:.2}", volume.clamp(0.0, 1.0));
+    run(&["set-volume", SOURCE, &v]).await;
+    run(&["set-mute", SOURCE, "0"]).await;
+}
+
+pub async fn set_input_muted(muted: bool) {
+    run(&["set-mute", SOURCE, if muted { "1" } else { "0" }]).await;
+}
+
+/// Make an output or input the default (ids are shared by both).
 pub async fn set_default(id: u32) {
     run(&["set-default", &id.to_string()]).await;
 }
@@ -166,6 +198,11 @@ Video
                 Output { id: 62, name: "LG Monitor (HDMI)".into(), default: false },
             ]
         );
+    }
+
+    #[test]
+    fn reads_inputs() {
+        assert_eq!(parse_sources(STATUS), vec![Output { id: 51, name: "Built-in Audio Analog Stereo".into(), default: true }]);
     }
 
     #[test]

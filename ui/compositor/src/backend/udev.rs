@@ -90,6 +90,11 @@ enum Redraw {
 }
 
 impl UdevData {
+    /// A GPU that draws in hardware (not software rendering).
+    pub fn has_hardware_gpu(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| !g.software)
+    }
+
     pub fn seat_name(&self) -> String {
         self.session.seat()
     }

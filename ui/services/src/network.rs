@@ -3,10 +3,10 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use futures::channel::mpsc;
+use futures::{channel::mpsc, StreamExt};
 use zbus::{
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-    Connection, MatchRule,
+    Connection, MatchRule, MessageStream,
 };
 
 use crate::util::{self, get_bool, get_bytes, get_path, get_paths, get_string, get_u32, get_u8};
@@ -18,6 +18,8 @@ const WIRED: &str = "org.freedesktop.NetworkManager.Device.Wired";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 
 /// NetworkManager device types and states we use.
 const TYPE_ETHERNET: u32 = 1;
@@ -46,6 +48,54 @@ pub struct Wired {
     pub speed: u32,
 }
 
+/// How a Wi-Fi network is secured, as far as joining it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Security {
+    #[default]
+    Open,
+    /// WPA/WPA2 personal: a password.
+    Wpa,
+    /// WPA3 personal only (SAE): a password.
+    Wpa3,
+    /// Needs more than a password (WPA enterprise, WEP): network settings.
+    Other,
+}
+
+impl Security {
+    /// Joining takes just a password, which the bar can ask for.
+    pub fn takes_password(self) -> bool {
+        matches!(self, Security::Wpa | Security::Wpa3)
+    }
+}
+
+/// NetworkManager access point flags (NM80211ApFlags, NM80211ApSecurityFlags).
+fn security(flags: u32, wpa: u32, rsn: u32) -> Security {
+    const PRIVACY: u32 = 0x1;
+    const PSK: u32 = 0x100;
+    const EAP: u32 = 0x200;
+    const SAE: u32 = 0x400;
+    const OWE: u32 = 0x800;
+    let both = wpa | rsn;
+    if both & EAP != 0 {
+        Security::Other
+    } else if both & PSK != 0 {
+        Security::Wpa
+    } else if rsn & SAE != 0 {
+        Security::Wpa3
+    } else if both & OWE != 0 || (both == 0 && flags & PRIVACY == 0) {
+        // OWE ("enhanced open") joins like an open network.
+        Security::Open
+    } else {
+        Security::Other
+    }
+}
+
+/// A password NetworkManager will take for WPA: 8 to 63 characters, or 64 hex digits.
+pub fn password_fits(password: &str) -> bool {
+    let n = password.chars().count();
+    (8..=63).contains(&n) || (n == 64 && password.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {
     #[default]
@@ -70,6 +120,8 @@ pub struct Network {
     pub strength: u8,
     /// Needs a password (or more) to join.
     pub secured: bool,
+    /// What joining asks for.
+    pub security: Security,
     /// This radio is connected to it now.
     pub active: bool,
     /// A saved connection exists, so joining needs no questions.
@@ -164,7 +216,8 @@ pub async fn snapshot() -> State {
                         continue; // hidden networks
                     }
                     let strength = get_u8(&ap, "Strength");
-                    let secured = get_u32(&ap, "Flags") & 1 != 0 || get_u32(&ap, "WpaFlags") != 0 || get_u32(&ap, "RsnFlags") != 0;
+                    let sec = security(get_u32(&ap, "Flags"), get_u32(&ap, "WpaFlags"), get_u32(&ap, "RsnFlags"));
+                    let secured = sec != Security::Open;
                     let active = active_ap.as_deref() == Some(ap_path.as_str()) && link == Link::Up;
                     let entry = by_name.entry(ssid.clone()).or_insert_with(|| Network {
                         ssid: String::from_utf8_lossy(&ssid).into_owned(),
@@ -172,6 +225,9 @@ pub async fn snapshot() -> State {
                         ..Network::default()
                     });
                     entry.secured |= secured;
+                    if entry.security == Security::Open || sec == Security::Wpa {
+                        entry.security = sec;
+                    }
                     entry.active |= active;
                     if strength >= entry.strength || active {
                         entry.strength = entry.strength.max(strength);
@@ -228,15 +284,23 @@ pub async fn scan(device: String) -> zbus::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How joining a network went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Join {
-    Started,
-    /// A secured network that isn't saved: it needs its password.
+    Connected,
+    /// A secured network that isn't saved: ask for its password.
     NeedsPassword,
+    /// It needs more than a password (enterprise, WEP): network settings.
+    NeedsSettings,
+    /// The network turned the password down (a new one is not kept).
+    WrongPassword,
+    /// It failed for another reason, or took too long.
+    Failed,
 }
 
-/// Join a network: with its saved connection, or a new one for open networks.
-/// Secured networks that aren't saved need [`join_with_password`].
+/// Join a network with its saved connection, or a new one for open networks,
+/// and wait until it connects or fails. Secured networks that aren't saved
+/// need [`join_with_password`].
 pub async fn join(device: String, network: Network) -> zbus::Result<Join> {
     let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
     let saved = saved_wifi(&conn).await;
@@ -244,25 +308,139 @@ pub async fn join(device: String, network: Network) -> zbus::Result<Join> {
     let ap = ObjectPath::try_from(network.access_point.as_str())?;
     if let Some(connection) = saved.get(network.ssid.as_bytes()) {
         let c = ObjectPath::try_from(connection.as_str())?;
-        conn.call_method(Some(NM), NM_PATH, Some(NM), "ActivateConnection", &(c, dev, ap)).await?;
-        return Ok(Join::Started);
+        let changes = device_changes(&conn, &device).await;
+        let reply = conn.call_method(Some(NM), NM_PATH, Some(NM), "ActivateConnection", &(c, dev, ap)).await?;
+        let active: OwnedObjectPath = reply.body().deserialize()?;
+        // A saved password that stopped working: the bar asks for a new one.
+        return Ok(wait_for(changes, &conn, active.as_str()).await);
     }
-    if network.secured {
+    if network.security.takes_password() {
         return Ok(Join::NeedsPassword);
     }
+    if network.secured {
+        return Ok(Join::NeedsSettings);
+    }
     let settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
-    conn.call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &(settings, dev, ap)).await?;
-    Ok(Join::Started)
+    let changes = device_changes(&conn, &device).await;
+    let reply = conn.call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &(settings, dev, ap)).await?;
+    let (new, active): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize()?;
+    let outcome = wait_for(changes, &conn, active.as_str()).await;
+    if outcome != Join::Connected {
+        let _ = conn.call_method(Some(NM), new.as_str(), Some(CONNECTION), "Delete", &()).await;
+    }
+    Ok(outcome)
 }
 
-/// Join a WPA network with its password (saved for next time).
-pub async fn join_with_password(device: String, network: Network, password: String) -> zbus::Result<()> {
+/// Join a WPA network with its password and wait until it connects or fails.
+/// A connection that works is saved for next time (replacing an older saved
+/// one for the same network); one that fails is removed, so the next try asks
+/// again.
+pub async fn join_with_password(device: String, network: Network, password: String) -> zbus::Result<Join> {
     let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
     let dev = ObjectPath::try_from(device.as_str())?;
     let ap = ObjectPath::try_from(network.access_point.as_str())?;
-    let security: HashMap<&str, Value> = HashMap::from([("key-mgmt", Value::from("wpa-psk")), ("psk", Value::from(password))]);
+    // Like nmcli: give the password and let NetworkManager fill in WPA or
+    // WPA2 from the access point; WPA3-only networks need SAE named.
+    let mut security: HashMap<&str, Value> = HashMap::from([("psk", Value::from(password))]);
+    if network.security == Security::Wpa3 {
+        security.insert("key-mgmt", Value::from("sae"));
+    }
     let settings: HashMap<&str, HashMap<&str, Value>> = HashMap::from([("802-11-wireless-security", security)]);
-    conn.call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &(settings, dev, ap)).await?;
+    let old = saved_wifi(&conn).await.remove(network.ssid.as_bytes());
+    let changes = device_changes(&conn, &device).await;
+    let reply = conn.call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &(settings, dev, ap)).await?;
+    let (new, active): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize()?;
+    let outcome = wait_for(changes, &conn, active.as_str()).await;
+    let stale = if outcome == Join::Connected { old } else { Some(new.to_string()) };
+    if let Some(path) = stale {
+        let _ = conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Delete", &()).await;
+    }
+    Ok(outcome)
+}
+
+/// The device's state changes (new state, old state, reason), so a failure
+/// comes with its reason. Start listening before activating.
+async fn device_changes(conn: &Connection, device: &str) -> Option<MessageStream> {
+    let rule = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(NM)
+        .and_then(|r| r.path(device.to_string()))
+        .and_then(|r| r.interface(DEVICE))
+        .and_then(|r| r.member("StateChanged"))
+        .ok()?
+        .build();
+    util::signals(conn, rule.to_owned()).await
+}
+
+/// What a device state change means for joining, if anything.
+fn verdict(msg: &zbus::Message) -> Option<Join> {
+    const ACTIVATED: u32 = 100;
+    const FAILED: u32 = 120;
+    let (new, _old, reason): (u32, u32, u32) = msg.body().deserialize().ok()?;
+    match new {
+        ACTIVATED => Some(Join::Connected),
+        FAILED => Some(failure(reason)),
+        _ => None,
+    }
+}
+
+/// Watch an activation until it connects, fails, or 45 seconds pass: from the
+/// device's signals, and the activation's own state as a fallback.
+async fn wait_for(mut changes: Option<MessageStream>, conn: &Connection, active: &str) -> Join {
+    const ACTIVATED: u32 = 2;
+    const DEACTIVATED: u32 = 4;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        let next = async {
+            match changes.as_mut() {
+                Some(s) => s.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            msg = next => {
+                if let Some(v) = msg.and_then(|m| m.ok()).and_then(|m| verdict(&m)) {
+                    return v;
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                let a = util::props(conn, NM, active, ACTIVE).await;
+                let state = get_u32(&a, "State");
+                if state == ACTIVATED {
+                    return Join::Connected;
+                }
+                if a.is_empty() || state == DEACTIVATED {
+                    // Gone: the device's signal says why, if it is still queued.
+                    if let Some(s) = changes.as_mut() {
+                        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(200), s.next()).await {
+                            if let Some(v) = verdict(&m) {
+                                return v;
+                            }
+                        }
+                    }
+                    return Join::Failed;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => return Join::Failed,
+        }
+    }
+}
+
+/// NetworkManager device state reasons that mean the password was wrong: no
+/// (more) secrets, or the supplicant gave up on the handshake.
+fn failure(reason: u32) -> Join {
+    match reason {
+        7..=11 => Join::WrongPassword,
+        _ => Join::Failed,
+    }
+}
+
+/// Forget a saved network (it asks for its password again next time).
+pub async fn forget(network: Network) -> zbus::Result<()> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    if let Some(path) = saved_wifi(&conn).await.get(network.ssid.as_bytes()) {
+        conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Delete", &()).await?;
+    }
     Ok(())
 }
 
@@ -296,6 +474,27 @@ mod tests {
         sort_networks(&mut v);
         let order: Vec<&str> = v.iter().map(|n| n.ssid.as_str()).collect();
         assert_eq!(order, ["work", "home", "Attic", "cafe"]);
+    }
+
+    #[test]
+    fn security_from_access_point_flags() {
+        assert_eq!(security(0, 0, 0), Security::Open);
+        assert_eq!(security(1, 0, 0), Security::Other); // WEP
+        assert_eq!(security(1, 0, 0x100 | 0x8), Security::Wpa);
+        assert_eq!(security(1, 0, 0x100 | 0x400), Security::Wpa); // WPA2/WPA3 mixed
+        assert_eq!(security(1, 0, 0x400), Security::Wpa3);
+        assert_eq!(security(1, 0, 0x200), Security::Other); // enterprise
+        assert_eq!(security(0, 0, 0x800), Security::Open); // OWE
+    }
+
+    #[test]
+    fn passwords_that_fit_wpa() {
+        assert!(!password_fits("short"));
+        assert!(password_fits("brasa-test-wifi"));
+        assert!(!password_fits(&"x".repeat(64)));
+        assert!(password_fits(&"ab12".repeat(16)));
+        assert_eq!(failure(7), Join::WrongPassword);
+        assert_eq!(failure(53), Join::Failed);
     }
 
     #[test]

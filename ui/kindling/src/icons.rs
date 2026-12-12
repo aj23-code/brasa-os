@@ -96,6 +96,8 @@ icons! {
     Syncing => "cloud-arrow-up",
     Check => "check",
     ChevronRight => "caret-right",
+    ChevronLeft => "caret-left",
+    Microphone => "microphone",
     Brightness => "sun",
     Wired => "network",
     WiredOff => "network-slash",

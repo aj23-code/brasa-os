@@ -93,6 +93,7 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 struct Desktop {
+    name: String,
     exec: Vec<String>,
     icon: String,
     wm_class: Option<String>,
@@ -103,7 +104,7 @@ fn read_desktop(id: &str) -> Option<Desktop> {
         .iter()
         .find_map(|d| std::fs::read_to_string(d.join("applications").join(id)).ok())?;
     let mut in_entry = false;
-    let (mut exec, mut icon, mut wm_class) = (None, None, None);
+    let (mut exec, mut icon, mut wm_class, mut name) = (None, None, None, None);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -113,7 +114,9 @@ fn read_desktop(id: &str) -> Option<Desktop> {
         if !in_entry {
             continue;
         }
-        if let Some(v) = line.strip_prefix("Exec=") {
+        if let Some(v) = line.strip_prefix("Name=") {
+            name.get_or_insert_with(|| v.to_string());
+        } else if let Some(v) = line.strip_prefix("Exec=") {
             exec.get_or_insert_with(|| {
                 v.split_whitespace()
                     .filter(|a| !a.starts_with('%'))
@@ -126,7 +129,7 @@ fn read_desktop(id: &str) -> Option<Desktop> {
             wm_class.get_or_insert_with(|| v.to_string());
         }
     }
-    Some(Desktop { exec: exec?, icon: icon.unwrap_or_default(), wm_class })
+    Some(Desktop { name: name.unwrap_or_default(), exec: exec?, icon: icon.unwrap_or_default(), wm_class })
 }
 
 fn app_from_desktop(id: &str) -> Option<App> {
@@ -145,6 +148,26 @@ pub fn app_for_window(app_id: &str) -> App {
     app_from_desktop(&format!("{app_id}.desktop"))
         .or_else(|| app_from_desktop(&format!("{}.desktop", app_id.to_lowercase())))
         .unwrap_or_else(|| App { exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
+}
+
+/// The name to show for a window's app: its desktop file's Name, else the app
+/// id made readable ("org.gnome.Nautilus" reads "Nautilus", "foot" "Foot"),
+/// else the window title.
+pub fn app_name(app_id: &str, title: &str) -> String {
+    let from_file = [format!("{app_id}.desktop"), format!("{}.desktop", app_id.to_lowercase())]
+        .iter()
+        .find_map(|id| read_desktop(id).map(|d| d.name).filter(|n| !n.is_empty()));
+    if let Some(name) = from_file {
+        return name;
+    }
+    readable_id(app_id).unwrap_or_else(|| title.to_string())
+}
+
+fn readable_id(app_id: &str) -> Option<String> {
+    let last = app_id.rsplit('.').next().filter(|s| !s.is_empty())?;
+    let mut chars = last.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect::<String>().replace(['-', '_'], " "))
 }
 
 /// A notification's icon: its icon name or file, else its app's desktop-file
@@ -233,4 +256,18 @@ pub fn running(apps: &[App]) -> Vec<bool> {
         .enumerate()
         .map(|(_, a)| a.process_name().is_some_and(|p| names.contains(&p)))
         .collect()
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn app_ids_read_as_names() {
+        assert_eq!(readable_id("org.gnome.Nautilus").as_deref(), Some("Nautilus"));
+        assert_eq!(readable_id("foot").as_deref(), Some("Foot"));
+        assert_eq!(readable_id("kindling-gallery").as_deref(), Some("Kindling gallery"));
+        assert_eq!(readable_id(""), None);
+        assert_eq!(app_name("", "Some window"), "Some window");
+    }
 }

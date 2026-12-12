@@ -71,11 +71,16 @@ pub fn bar_icon<'a, M: Clone + 'a>(look: Look, glyph: Icon, open: bool, on_press
     bar_item(look, icon(glyph, Weight::Regular, icons::size::SM, fg), open, on_press)
 }
 
-/// The active app's name, in the bar's bold weight.
-pub fn bar_app_name<'a, M: 'a>(name: &'a str) -> Element<'a, M> {
+/// The active app's name, in the bar's bold weight. Plain text, not a button:
+/// it only says which app has the keyboard.
+pub fn bar_app_name<'a, M: 'a>(name: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, M> {
     let mut font = type_scale::LABEL.font();
     font.weight = iced::font::Weight::Semibold;
-    styled(name, type_scale::LABEL).font(Font { ..font }).into()
+    container(styled(name, type_scale::LABEL).font(Font { ..font }))
+        .height(BAR_ITEM)
+        .center_y(BAR_ITEM)
+        .padding([0.0, space::SM])
+        .into()
 }
 
 /// A status menu: regular glass under its icon.
@@ -237,4 +242,76 @@ pub fn notification_entry<'a, M: Clone + 'a>(look: Look, content: impl Into<Elem
                 ..btn::Style::default()
             }
         })
+}
+
+/// A fact in a status menu or About panel: its label small, its value under
+/// it (wraps when long).
+pub fn status_fact<'a, M: 'a>(look: Look, label: &'a str, value: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, M> {
+    let p = look.theme.palette();
+    container(column![styled(label, type_scale::CAPTION).color(p.text.on_glass), styled(value, type_scale::FOOTNOTE).color(p.text.primary)])
+        .padding([2.0, space::SM])
+        .into()
+}
+
+/// Size of a calendar day cell, in desk px.
+const DAY: f32 = 32.0;
+
+/// A month for the clock's menu: the month name with back and forward
+/// buttons, weekday initials, and the days in weeks (`None` pads the first
+/// and last week). `today` is ringed in ember when this month holds it.
+pub fn calendar<'a, M: Clone + 'a>(
+    look: Look,
+    title: String,
+    weekdays: [&'a str; 7],
+    weeks: Vec<[Option<u32>; 7]>,
+    today: Option<u32>,
+    on_back: M,
+    on_forward: M,
+) -> Element<'a, M> {
+    let mode = look.theme;
+    let p = mode.palette();
+    let mut font = type_scale::LABEL.font();
+    font.weight = iced::font::Weight::Semibold;
+    let arrow = |glyph: Icon, msg: M| {
+        btn::Button::new(container(icon(glyph, Weight::Bold, 14.0, p.text.primary)).center(Length::Fill))
+            .width(28)
+            .height(28)
+            .padding(0)
+            .on_press(msg)
+            .style(move |_theme, status| {
+                let p = mode.palette();
+                let hovered = matches!(status, btn::Status::Hovered | btn::Status::Pressed);
+                btn::Style {
+                    background: Some(Background::Color(if hovered { p.control_hover } else { Color::TRANSPARENT })),
+                    border: border::rounded(14),
+                    ..btn::Style::default()
+                }
+            })
+    };
+    let header = row![
+        styled(title, type_scale::LABEL).font(font),
+        Space::new().width(Length::Fill),
+        arrow(Icon::ChevronLeft, on_back),
+        arrow(Icon::ChevronRight, on_forward),
+    ]
+    .align_y(Alignment::Center);
+
+    let cell = |content: Element<'a, M>| container(content).center_x(DAY).center_y(DAY);
+    let mut grid = column![row(weekdays.iter().map(|d| cell(styled(*d, type_scale::CAPTION).color(p.text.on_glass).into()).into()))].spacing(2);
+    for week in weeks {
+        grid = grid.push(row(week.iter().map(|day| match day {
+            None => cell(Space::new().into()).into(),
+            Some(d) if Some(*d) == today => container(styled(d.to_string(), type_scale::FOOTNOTE).color(p.accent.on_fill))
+                .center_x(DAY)
+                .center_y(DAY)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(Background::Color(mode.palette().accent.fill)),
+                    border: border::rounded(DAY / 2.0),
+                    ..iced::widget::container::Style::default()
+                })
+                .into(),
+            Some(d) => cell(styled(d.to_string(), type_scale::FOOTNOTE).color(p.text.primary).into()).into(),
+        })));
+    }
+    container(column![header, grid].spacing(space::XS)).padding([space::XS, space::SM]).into()
 }

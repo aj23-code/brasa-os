@@ -9,6 +9,7 @@
 //! | Battery   | UPower and power-profiles-daemon (D-Bus) | `power`      |
 //! | Media     | MPRIS players (D-Bus, session bus)       | `media`      |
 //! | Notifications | Brasa's own server (D-Bus, session bus) | `notifications` |
+//! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
 //!
 //! [`watch`] gives one stream of [`Update`]s: each area sends its full state
 //! when it starts and again whenever it changes (D-Bus signals, with a slow
@@ -22,6 +23,7 @@ pub mod network;
 pub mod notifications;
 pub mod power;
 pub mod sound;
+pub mod system;
 mod util;
 
 use futures::{channel::mpsc, Stream, StreamExt};

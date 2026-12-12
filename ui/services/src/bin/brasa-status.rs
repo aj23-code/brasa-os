@@ -59,12 +59,16 @@ async fn join(ssid: &str, password: Option<&str>) -> Result<(), String> {
     let radio = state.wifi.first().ok_or("no Wi-Fi card")?;
     let net = radio.networks.iter().find(|n| n.ssid == ssid).cloned().ok_or_else(|| format!("{ssid:?} is not in range"))?;
     let device = radio.device.clone();
-    match password {
-        Some(p) => network::join_with_password(device, net, p.to_string()).await.map_err(|e| e.to_string()),
-        None => match network::join(device, net).await.map_err(|e| e.to_string())? {
-            network::Join::Started => Ok(()),
-            network::Join::NeedsPassword => Err(format!("{ssid:?} needs a password: brasa-status join {ssid:?} PASSWORD")),
-        },
+    let outcome = match password {
+        Some(p) => network::join_with_password(device, net, p.to_string()).await,
+        None => network::join(device, net).await,
+    };
+    match outcome.map_err(|e| e.to_string())? {
+        network::Join::Connected => Ok(()),
+        network::Join::NeedsPassword => Err(format!("{ssid:?} needs a password: brasa-status join {ssid:?} PASSWORD")),
+        network::Join::NeedsSettings => Err(format!("{ssid:?} needs more than a password; use the network settings")),
+        network::Join::WrongPassword => Err(format!("{ssid:?} turned the password down")),
+        network::Join::Failed => Err(format!("could not join {ssid:?}")),
     }
 }
 
@@ -86,7 +90,11 @@ async fn print() {
                 tags.push("saved");
             }
             if net.secured {
-                tags.push("secured");
+                tags.push(match net.security {
+                    network::Security::Wpa3 => "WPA3",
+                    network::Security::Other => "secured (settings)",
+                    _ => "secured",
+                });
             }
             println!("    {:3}%  {}  {}", net.strength, net.ssid, tags.join(", "));
         }

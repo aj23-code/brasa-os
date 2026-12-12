@@ -48,12 +48,15 @@ enum Dropdown {
     Sound,
     Battery,
     Notifications,
+    Clock,
+    About,
 }
 
-/// Height of the bar surface while a dropdown is open (bar plus dropdown room).
-const BAR_OPEN_HEIGHT: f32 = 340.0;
-/// The Notifications menu is taller.
-const NOTES_OPEN_HEIGHT: f32 = 470.0;
+/// Height of the bar surface while a dropdown is open: room for the tallest
+/// menu (clicks on the clear part below a menu close it).
+const BAR_OPEN_HEIGHT: f32 = 600.0;
+/// The Wi-Fi password field, for focusing it.
+const PASSWORD_FIELD: &str = "wifi-password";
 /// Notifications listed in the menu.
 const NOTES_SHOWN: usize = 3;
 
@@ -63,6 +66,18 @@ mod popups;
 mod toplevels;
 
 use apps::App;
+use services::{bluetooth, network, system};
+
+/// The Wi-Fi password prompt in the Wi-Fi menu.
+struct Prompt {
+    device: String,
+    network: network::Network,
+    password: String,
+    /// Joining now (the field waits).
+    busy: bool,
+    /// What went wrong last time, if anything.
+    note: Option<&'static str>,
+}
 
 struct Panel {
     part: Part,
@@ -75,6 +90,10 @@ struct Panel {
     running: Vec<bool>,
     /// The compositor's window list, when it has one (Brasa's does).
     toplevels: Option<std::sync::Arc<toplevels::Toplevels>>,
+    /// The bar: the focused window's app name ("Desktop" when none), and
+    /// names found so far by app id.
+    app_name: String,
+    app_names: std::collections::HashMap<String, String>,
     hovered: Option<usize>,
     dropdown: Option<Dropdown>,
     quiet: bool,
@@ -93,6 +112,25 @@ struct Panel {
     /// Notification popups, newest first, and the server behind them.
     popups: Vec<popups::Popup>,
     server: Option<services::notifications::Handle>,
+    /// Wi-Fi: the password prompt while open, the network being joined
+    /// (radio, network) and the last one that couldn't be joined.
+    prompt: Option<Prompt>,
+    joining: Option<(String, network::Network)>,
+    join_failed: Option<String>,
+    /// Bluetooth pairing: the agent, its open question, the device being
+    /// paired (path) and the last one that failed (name).
+    agent: Option<bluetooth::Agent>,
+    question: Option<bluetooth::Request>,
+    pairing: Option<String>,
+    pair_failed: Option<String>,
+    /// The power item waiting for "are you sure", and which ones logind allows
+    /// (`None` until it answers).
+    confirm: Option<system::Power>,
+    allowed: Option<system::Allowed>,
+    about: system::About,
+    /// The clock menu's calendar: months from this one.
+    month: i32,
+    input_drag: Option<f32>,
     /// Menu demo: seconds per menu, and seconds counted so far.
     demo: Option<u32>,
     demo_clock: u32,
@@ -135,6 +173,27 @@ enum Message {
     NoteOpen(usize),
     NoteDismiss(u32),
     NotesClear,
+    /// Wi-Fi: how joining went; the password prompt.
+    Joined(Result<network::Join, String>),
+    Password(String),
+    PasswordJoin,
+    PasswordCancel,
+    /// Escape while the bar has the keyboard.
+    Escape,
+    /// Bluetooth: the pairing agent, answering it, pairing nearby device `.0`.
+    Agent(bluetooth::AgentEvent),
+    Answer(bool),
+    Pair(usize),
+    Paired(String, bool),
+    /// The Brasa menu's power items: ask first (or sleep at once), then do it.
+    Power(system::Power),
+    PowerConfirmed,
+    PowerCancel,
+    Allowed(system::Allowed),
+    /// The clock menu's calendar: a month back (-1) or forward (+1).
+    Month(i32),
+    InputVolume(f32),
+    InputVolumeRelease,
 }
 
 /// Settings apps for each area, best first (Brasa's own Settings app comes later).
@@ -239,7 +298,7 @@ fn main() -> Result<(), iced_layershell::Error> {
     application(
         move || {
             let running = apps::running(&dock_apps);
-            let toplevels = if part == Part::Dock { toplevels::Toplevels::connect().map(std::sync::Arc::new) } else { None };
+            let toplevels = if matches!(part, Part::Dock | Part::Bar) { toplevels::Toplevels::connect().map(std::sync::Arc::new) } else { None };
             Panel {
                 part,
                 mode,
@@ -249,6 +308,8 @@ fn main() -> Result<(), iced_layershell::Error> {
                 apps: dock_apps.clone(),
                 running,
                 toplevels,
+                app_name: "Desktop".into(),
+                app_names: Default::default(),
                 hovered: None,
                 dropdown: None,
                 quiet: false,
@@ -263,6 +324,18 @@ fn main() -> Result<(), iced_layershell::Error> {
                 volume_drag: None,
                 popups: Vec::new(),
                 server: None,
+                prompt: None,
+                joining: None,
+                join_failed: None,
+                agent: None,
+                question: None,
+                pairing: None,
+                pair_failed: None,
+                confirm: None,
+                allowed: None,
+                about: system::About::default(),
+                month: 0,
+                input_drag: None,
                 demo: demo_seconds(),
                 demo_clock: 0,
             }
@@ -278,10 +351,19 @@ fn main() -> Result<(), iced_layershell::Error> {
     .scale_factor(move |_state: &Panel| scale)
     // The dock checks the window list often so its dots follow quickly.
     .subscription(|state: &Panel| {
-        let every = if state.part == Part::Dock && state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
+        // The dock's dots and the bar's app name follow the window list quickly.
+        let every = if state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
         let tick = iced::time::every(every).map(|_| Message::Tick);
         match state.part {
-            Part::Bar => iced::Subscription::batch([tick, iced::Subscription::run(service_updates)]),
+            Part::Bar => {
+                let mut subs = vec![tick, iced::Subscription::run(service_updates), iced::Subscription::run(bluetooth_agent)];
+                // Escape backs out of a prompt while the bar has the keyboard.
+                if state.prompt.is_some() {
+                    // Raw: the focused password field captures Escape itself.
+                    subs.push(iced::event::listen_raw(escape));
+                }
+                iced::Subscription::batch(subs)
+            }
             // Popups count down only while there are some.
             Part::Notifications if state.popups.is_empty() => iced::Subscription::run(notification_events),
             Part::Notifications => iced::Subscription::batch([
@@ -299,6 +381,20 @@ fn main() -> Result<(), iced_layershell::Error> {
 fn service_updates() -> impl futures::Stream<Item = Message> {
     use futures::StreamExt;
     services::watch().map(Message::Service)
+}
+
+/// The Bluetooth pairing agent's questions.
+fn bluetooth_agent() -> impl futures::Stream<Item = Message> {
+    use futures::StreamExt;
+    bluetooth::agent().map(Message::Agent)
+}
+
+fn escape(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+    use iced::keyboard::{key::Named, Event, Key};
+    match event {
+        iced::Event::Keyboard(Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(Message::Escape),
+        _ => None,
+    }
 }
 
 /// The notification server's events, for the popups.
@@ -330,26 +426,41 @@ fn namespace() -> String {
 fn update(panel: &mut Panel, message: Message) -> Task<Message> {
     match message {
         Message::Tick => {
+            let last_second = panel.now.timestamp();
             panel.now = Local::now();
             if panel.part == Part::Bar {
+                if let Some(t) = &panel.toplevels {
+                    panel.app_name = match t.list().into_iter().find(|w| w.activated) {
+                        Some(w) => {
+                            let key = if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() };
+                            panel.app_names.entry(key).or_insert_with(|| apps::app_name(&w.app_id, &w.title)).clone()
+                        }
+                        None => "Desktop".into(),
+                    };
+                }
+                // The rest (hardware, the menu demo) once a second.
+                if panel.toplevels.is_some() && panel.now.timestamp() == last_second {
+                    return Task::none();
+                }
                 panel.hw = hardware::detect();
                 if let Some(every) = panel.demo {
                     // Show every status icon, whatever the hardware.
                     panel.hw = hardware::Hardware { wifi: true, bluetooth: true, ethernet: true, ethernet_linked: true };
                     panel.demo_clock += 1;
                     if panel.demo_clock % every.max(1) == 0 {
-                        const ORDER: [Option<Dropdown>; 7] = [
+                        const ORDER: [Option<Dropdown>; 9] = [
                             None,
                             Some(Dropdown::System),
+                            Some(Dropdown::About),
                             Some(Dropdown::Bluetooth),
                             Some(Dropdown::Wired),
                             Some(Dropdown::Network),
                             Some(Dropdown::Sound),
                             Some(Dropdown::Notifications),
+                            Some(Dropdown::Clock),
                         ];
                         let at = ORDER.iter().position(|d| *d == panel.dropdown).unwrap_or(0);
-                        panel.dropdown = ORDER[(at + 1) % ORDER.len()];
-                        return resize_bar(panel);
+                        return set_dropdown(panel, ORDER[(at + 1) % ORDER.len()]);
                     }
                 }
             }
@@ -398,26 +509,16 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             }
         }
         Message::Open(which) => {
-            let opening = panel.dropdown != Some(which);
-            panel.dropdown = if opening { Some(which) } else { None };
-            // Opening the Wi-Fi menu looks for networks again.
-            let scan = match (opening, which, panel.net.wifi.first()) {
-                (true, Dropdown::Network, Some(radio)) => act(services::network::scan(radio.device.clone())),
-                _ => Task::none(),
-            };
-            return Task::batch([resize_bar(panel), scan]);
+            let next = if panel.dropdown == Some(which) { None } else { Some(which) };
+            return set_dropdown(panel, next);
         }
-        Message::Close => {
-            panel.dropdown = None;
-            return resize_bar(panel);
-        }
+        Message::Close => return set_dropdown(panel, None),
         Message::Run(candidates) => {
-            panel.dropdown = None;
             match candidates.iter().find(|c| Command::new(c).spawn().is_ok()) {
                 Some(_) => {}
                 None => eprintln!("kindling: none of {candidates:?} could be started"),
             }
-            return resize_bar(panel);
+            return set_dropdown(panel, None);
         }
         Message::Quiet(v) => {
             panel.quiet = v;
@@ -496,15 +597,120 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             let Some(network) = radio.networks.get(n).cloned() else { return Task::none() };
             let device = radio.device.clone();
             if network.active {
-                return act(services::network::disconnect(device));
+                return act(network::disconnect(device));
             }
-            // A secured network that isn't saved needs its password: for now the
-            // network settings ask for it (the bar can't take typing yet).
-            return Task::perform(services::network::join(device, network), |r| match r {
-                Ok(services::network::Join::NeedsPassword) => Message::Run(NETWORK_SETTINGS),
-                _ => Message::Done,
-            });
+            if panel.joining.is_some() {
+                return Task::none();
+            }
+            panel.join_failed = None;
+            panel.joining = Some((device.clone(), network.clone()));
+            return Task::perform(network::join(device, network), |r| Message::Joined(r.map_err(|e| e.to_string())));
         }
+        Message::Joined(result) => {
+            use network::Join;
+            let Some((device, net)) = panel.joining.take() else { return Task::none() };
+            let asked = panel.prompt.is_some();
+            match result {
+                Ok(Join::Connected) => panel.prompt = None,
+                Ok(Join::NeedsPassword) => return open_prompt(panel, device, net, None),
+                Ok(Join::WrongPassword) => {
+                    let note = if asked { "Wrong password. Try again." } else { "The saved password didn't work." };
+                    return open_prompt(panel, device, net, Some(note));
+                }
+                Ok(Join::NeedsSettings) => return Task::done(Message::Run(NETWORK_SETTINGS)),
+                Ok(Join::Failed) | Err(_) => match &mut panel.prompt {
+                    Some(p) => {
+                        p.busy = false;
+                        p.note = Some("Couldn't join. Try again.");
+                    }
+                    None => panel.join_failed = Some(net.ssid),
+                },
+            }
+            return keyboard(panel);
+        }
+        Message::Password(text) => {
+            if let Some(p) = &mut panel.prompt {
+                if !p.busy {
+                    p.password = text;
+                }
+            }
+        }
+        Message::PasswordJoin => {
+            let Some(p) = &mut panel.prompt else { return Task::none() };
+            if p.busy {
+                return Task::none();
+            }
+            if !network::password_fits(&p.password) {
+                p.note = Some("Wi-Fi passwords have 8 to 63 characters.");
+                return Task::none();
+            }
+            p.busy = true;
+            p.note = None;
+            panel.joining = Some((p.device.clone(), p.network.clone()));
+            let join = network::join_with_password(p.device.clone(), p.network.clone(), p.password.clone());
+            return Task::perform(join, |r| Message::Joined(r.map_err(|e| e.to_string())));
+        }
+        Message::PasswordCancel => {
+            panel.prompt = None;
+            return Task::batch([keyboard(panel), resize_bar(panel)]);
+        }
+        Message::Escape => {
+            if panel.prompt.is_some() {
+                return Task::done(Message::PasswordCancel);
+            }
+            return set_dropdown(panel, None);
+        }
+        Message::Agent(event) => match event {
+            bluetooth::AgentEvent::Ready(agent) => panel.agent = Some(agent),
+            bluetooth::AgentEvent::Ask(request) => {
+                panel.question = Some(request);
+                // A device asking to pair when the menu is shut: show the question.
+                if panel.dropdown != Some(Dropdown::Bluetooth) {
+                    return set_dropdown(panel, Some(Dropdown::Bluetooth));
+                }
+            }
+            bluetooth::AgentEvent::Done => panel.question = None,
+        },
+        Message::Answer(yes) => {
+            if let Some(agent) = &panel.agent {
+                agent.answer(yes);
+            }
+            panel.question = None;
+        }
+        Message::Pair(i) => {
+            let Some(device) = panel.bt.nearby.get(i).cloned() else { return Task::none() };
+            if panel.pairing.is_some() {
+                return Task::none();
+            }
+            panel.pairing = Some(device.path.clone());
+            panel.pair_failed = None;
+            let name = device.name.clone();
+            return Task::perform(bluetooth::pair(device), move |r| Message::Paired(name.clone(), r.is_ok()));
+        }
+        Message::Paired(name, ok) => {
+            panel.pairing = None;
+            panel.question = None;
+            if !ok {
+                panel.pair_failed = Some(name);
+            }
+        }
+        Message::Power(system::Power::Sleep) => {
+            return Task::batch([set_dropdown(panel, None), act(system::power(system::Power::Sleep))]);
+        }
+        Message::Power(what) => panel.confirm = Some(what),
+        Message::PowerConfirmed => {
+            if let Some(what) = panel.confirm.take() {
+                return Task::batch([set_dropdown(panel, None), act(system::power(what))]);
+            }
+        }
+        Message::PowerCancel => panel.confirm = None,
+        Message::Allowed(a) => panel.allowed = Some(a),
+        Message::Month(step) => panel.month += step,
+        Message::InputVolume(v) => {
+            panel.input_drag = Some(v);
+            return act(services::sound::set_input_volume(v));
+        }
+        Message::InputVolumeRelease => panel.input_drag = None,
         Message::Wired(i) => {
             if let Some(w) = panel.net.wired.get(i) {
                 let device = w.device.clone();
@@ -558,12 +764,97 @@ fn demo_seconds() -> Option<u32> {
 /// Grows the bar surface to make room for an open dropdown, or shrinks it back.
 fn resize_bar(panel: &Panel) -> Task<Message> {
     let scale = panel.size_mode.scale();
-    let height = match panel.dropdown {
-        None => kindling::shell::MENU_BAR,
-        Some(Dropdown::Notifications) => NOTES_OPEN_HEIGHT,
-        Some(_) => BAR_OPEN_HEIGHT,
-    };
+    let height = if panel.dropdown.is_some() { BAR_OPEN_HEIGHT } else { kindling::shell::MENU_BAR };
     Task::done(Message::SizeChange((0, (height * scale).round() as u32)))
+}
+
+/// The bar takes the keyboard only while the password prompt is open.
+fn keyboard(panel: &Panel) -> Task<Message> {
+    let mode = if panel.prompt.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
+    Task::done(Message::KeyboardInteractivityChange(mode))
+}
+
+/// Open a dropdown (or none), tidying up after the one that closes: the
+/// password prompt, a pairing question, looking for Bluetooth devices, a
+/// power item waiting to be confirmed.
+fn set_dropdown(panel: &mut Panel, next: Option<Dropdown>) -> Task<Message> {
+    let was = panel.dropdown;
+    panel.dropdown = next;
+    let mut tasks = vec![resize_bar(panel)];
+    if was == next {
+        return Task::batch(tasks);
+    }
+    let adapter = panel.bt.adapter.clone();
+    match was {
+        Some(Dropdown::Network) => panel.prompt = None,
+        Some(Dropdown::Bluetooth) => {
+            if panel.question.take().is_some() {
+                if let Some(agent) = &panel.agent {
+                    agent.answer(false);
+                }
+            }
+            if panel.bt.discovering {
+                tasks.push(act(bluetooth::set_discovering(adapter.clone(), false)));
+            }
+            panel.pair_failed = None;
+        }
+        Some(Dropdown::System) => panel.confirm = None,
+        _ => {}
+    }
+    match next {
+        // Opening the Wi-Fi menu looks for networks again.
+        Some(Dropdown::Network) => {
+            panel.join_failed = None;
+            if let Some(radio) = panel.net.wifi.first() {
+                tasks.push(act(network::scan(radio.device.clone())));
+            }
+        }
+        Some(Dropdown::Bluetooth) if panel.bt.powered => tasks.push(act(bluetooth::set_discovering(adapter, true))),
+        Some(Dropdown::System) => tasks.push(Task::perform(system::allowed(), Message::Allowed)),
+        Some(Dropdown::About) => panel.about = system::about(),
+        Some(Dropdown::Clock) => panel.month = 0,
+        _ => {}
+    }
+    tasks.push(keyboard(panel));
+    Task::batch(tasks)
+}
+
+/// Show the password prompt for a network, with the keyboard and the field focused.
+fn open_prompt(panel: &mut Panel, device: String, net: network::Network, note: Option<&'static str>) -> Task<Message> {
+    if panel.dropdown != Some(Dropdown::Network) {
+        // The menu was closed meanwhile: just mark the network.
+        panel.join_failed = Some(net.ssid);
+        return Task::none();
+    }
+    panel.prompt = Some(Prompt { device, network: net, password: String::new(), busy: false, note });
+    Task::batch([keyboard(panel), iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD))])
+}
+
+/// A month for the clock's calendar, `offset` months from `today`'s: its
+/// title, its weeks (Monday first) and today's day if it is in it.
+fn month_grid(today: chrono::NaiveDate, offset: i32) -> (String, Vec<[Option<u32>; 7]>, Option<u32>) {
+    use chrono::{Datelike, NaiveDate};
+    let index = today.year() * 12 + today.month0() as i32 + offset;
+    let (year, month) = (index.div_euclid(12), index.rem_euclid(12) as u32 + 1);
+    let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
+    let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
+    let days = next.map(|n| (n - first).num_days() as u32).unwrap_or(30);
+    let lead = first.weekday().num_days_from_monday() as usize;
+    let mut weeks = Vec::new();
+    let mut week = [None; 7];
+    for day in 1..=days {
+        let slot = (lead + day as usize - 1) % 7;
+        week[slot] = Some(day);
+        if slot == 6 {
+            weeks.push(week);
+            week = [None; 7];
+        }
+    }
+    if week.iter().any(Option::is_some) {
+        weeks.push(week);
+    }
+    let is_this_month = first.year() == today.year() && first.month() == today.month();
+    (first.format("%B %Y").to_string(), weeks, is_this_month.then(|| today.day()))
 }
 
 /// Fits the popups surface to its cards.
@@ -627,7 +918,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
 
     let left = row![
         bar_item(look, kindling::mark(16.0), open == Some(Dropdown::System), Message::Open(Dropdown::System)),
-        bar_item(look, bar_app_name("Desktop"), false, Message::Close),
+        bar_app_name(panel.app_name.as_str()),
     ]
     .spacing(space::XS)
     .align_y(Alignment::Center);
@@ -686,7 +977,12 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     }
     right = right
         .push(bar_icon(look, Icon::Search, false, Message::Close))
-        .push(bar_item(look, kindling::styled(panel.now.format("%a %-d %b  %H:%M").to_string(), type_scale::LABEL), false, Message::Close));
+        .push(bar_item(
+            look,
+            kindling::styled(panel.now.format("%a %-d %b  %H:%M").to_string(), type_scale::LABEL),
+            open == Some(Dropdown::Clock),
+            Message::Open(Dropdown::Clock),
+        ));
 
     let strip = shell::menu_bar(look, left, right);
     let Some(which) = open else {
@@ -698,23 +994,97 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     };
 
     let menu: Element<'_, Message> = match which {
-        Dropdown::System => k::menu(
-            look,
-            vec![
-                k::menu_item(look, "About Brasa", None, false, false, Message::Close).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Settings", Some("Super ,"), false, false, Message::Run(SETTINGS)).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Sleep", None, false, false, Message::Close).into(),
-                k::menu_item(look, "Restart", None, false, false, Message::Close).into(),
-                k::menu_item(look, "Shut down", None, false, false, Message::Close).into(),
-                k::menu_separator(look),
-                k::menu_item(look, "Lock screen", Some("Super L"), false, false, Message::Close).into(),
-                k::menu_item(look, "Log out", None, false, false, Message::Close).into(),
-            ],
-        )
-        .width(220)
-        .into(),
+        Dropdown::System => match panel.confirm {
+            Some(what) => {
+                let (title, words, button) = match what {
+                    system::Power::Restart => ("Restart now?", "Open apps will close, and unsaved work is lost.", "Restart"),
+                    system::Power::LogOut => ("Log out now?", "Open apps will close, and unsaved work is lost.", "Log out"),
+                    _ => ("Shut down now?", "Open apps will close, and unsaved work is lost.", "Shut down"),
+                };
+                let buttons = row![
+                    Space::new().width(Length::Fill),
+                    k::button(look, kindling::ButtonKind::Secondary, "Cancel", Message::PowerCancel),
+                    k::button(look, kindling::ButtonKind::Primary, button, Message::PowerConfirmed),
+                ]
+                .spacing(space::XS);
+                status_menu(
+                    look,
+                    vec![
+                        status_header(look, title, None),
+                        status_label(look, words),
+                        iced::widget::container(buttons).padding([space::XS, space::SM]).into(),
+                    ],
+                )
+                .into()
+            }
+            None => {
+                let allowed = panel.allowed.unwrap_or(system::Allowed { sleep: true, restart: true, shut_down: true });
+                let power = |label: &'static str, ok: bool, what: system::Power| -> Element<'_, Message> {
+                    if ok {
+                        k::menu_item(look, label, None, false, false, Message::Power(what)).into()
+                    } else {
+                        k::menu_item_disabled(look, label, None)
+                    }
+                };
+                k::menu(
+                    look,
+                    vec![
+                        k::menu_item(look, "About Brasa", None, false, false, Message::Open(Dropdown::About)).into(),
+                        k::menu_separator(look),
+                        k::menu_item(look, "Settings", None, false, false, Message::Run(SETTINGS)).into(),
+                        k::menu_separator(look),
+                        power("Sleep", allowed.sleep, system::Power::Sleep),
+                        power("Restart…", allowed.restart, system::Power::Restart),
+                        power("Shut down…", allowed.shut_down, system::Power::ShutDown),
+                        k::menu_separator(look),
+                        // Brasa has no lock screen yet.
+                        k::menu_item_disabled(look, "Lock screen", None),
+                        k::menu_item(look, "Log out…", None, false, false, Message::Power(system::Power::LogOut)).into(),
+                    ],
+                )
+                .width(220)
+                .into()
+            }
+        },
+        Dropdown::About => {
+            let a = &panel.about;
+            let mut title = type_scale::TITLE_3.font();
+            title.weight = iced::font::Weight::Semibold;
+            let head = iced::widget::column![
+                kindling::mark(48.0),
+                kindling::styled(a.name.as_str(), type_scale::TITLE_3).font(title),
+                kindling::styled(a.version.as_str(), type_scale::FOOTNOTE).color(panel.mode.palette().text.on_glass),
+            ]
+            .spacing(space::XS)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+            let mut items = vec![iced::widget::container(head).padding([space::SM, space::SM]).into(), k::menu_separator(look)];
+            for (label, value) in [("Computer name", &a.computer), ("Processor", &a.processor), ("Memory", &a.memory)] {
+                if !value.is_empty() {
+                    items.push(shell::status_fact(look, label, value.as_str()));
+                }
+            }
+            items.push(k::menu_separator(look));
+            items.push(settings_item("More in Settings", SETTINGS));
+            status_menu(look, items).into()
+        }
+        Dropdown::Clock => {
+            let (title, weeks, today) = month_grid(panel.now.date_naive(), panel.month);
+            let days = ["M", "T", "W", "T", "F", "S", "S"];
+            let full_date = panel.now.format("%A %-d %B %Y").to_string();
+            let mut font = type_scale::LABEL.font();
+            font.weight = iced::font::Weight::Semibold;
+            status_menu(
+                look,
+                vec![
+                    iced::widget::container(kindling::styled(full_date, type_scale::LABEL).font(font)).padding([space::XS, space::SM]).into(),
+                    shell::calendar(look, title, days, weeks, today, Message::Month(-1), Message::Month(1)),
+                    k::menu_separator(look),
+                    settings_item("Date and time settings", SETTINGS),
+                ],
+            )
+            .into()
+        }
         Dropdown::Wired => {
             let mut items = vec![status_header(look, "Wired network", None)];
             if net.wired.is_empty() {
@@ -740,14 +1110,38 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
         }
         Dropdown::Network => {
             let mut items = vec![status_header(look, "Wi-Fi", Some(k::toggle(look, net.wifi_enabled, Message::WifiEnabled).into()))];
+            if let Some(p) = &panel.prompt {
+                items.push(status_label(look, format!("Enter the password for “{}”.", p.network.ssid)));
+                let mut field = k::field(look, "Password", &p.password, Message::Password).secure(true).id(iced::widget::Id::new(PASSWORD_FIELD));
+                if !p.busy {
+                    field = field.on_submit(Message::PasswordJoin);
+                }
+                items.push(iced::widget::container(field).padding([space::XS, space::SM]).into());
+                if let Some(note) = p.note {
+                    items.push(status_label(look, note));
+                }
+                let buttons = row![
+                    Space::new().width(Length::Fill),
+                    k::button(look, kindling::ButtonKind::Secondary, "Cancel", Message::PasswordCancel),
+                    k::button(look, kindling::ButtonKind::Primary, if p.busy { "Joining…" } else { "Join" }, Message::PasswordJoin),
+                ]
+                .spacing(space::XS);
+                items.push(iced::widget::container(buttons).padding([space::XS, space::SM]).into());
+                return placed_menu(panel, &status, which, strip, status_menu(look, items).into());
+            }
             if !net.wifi_enabled {
                 items.push(status_label(look, "Wi-Fi is off"));
             } else if let Some((r, radio)) = net.wifi.iter().enumerate().next() {
                 if radio.networks.is_empty() {
                     items.push(status_label(look, "Looking for networks…"));
                 }
+                let joining = panel.joining.as_ref().map(|(_, n)| n.ssid.as_str());
                 for (n, network) in radio.networks.iter().take(8).enumerate() {
-                    let detail = if network.active {
+                    let detail = if joining == Some(network.ssid.as_str()) {
+                        Some("Connecting…")
+                    } else if panel.join_failed.as_deref() == Some(network.ssid.as_str()) {
+                        Some("Couldn't join")
+                    } else if network.active {
                         Some("Connected")
                     } else if radio.link == Link::Connecting && network.saved {
                         None
@@ -778,6 +1172,15 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 items.push(status_label(look, "Output"));
                 for o in &s.outputs {
                     items.push(status_choice(look, Icon::SpeakerHigh, o.name.as_str(), None::<&str>, o.default, Message::Output(o.id)).into());
+                }
+            }
+            if !s.inputs.is_empty() {
+                items.push(status_label(look, "Input"));
+                let mic = panel.input_drag.unwrap_or(if s.input_muted { 0.0 } else { s.input_volume });
+                let slider = k::control_slider(look, Icon::Microphone, mic, Message::InputVolume);
+                items.push(iced::widget::mouse_area(iced::widget::container(slider).padding([0.0, space::SM])).on_release(Message::InputVolumeRelease).into());
+                for i in &s.inputs {
+                    items.push(status_choice(look, Icon::Microphone, i.name.as_str(), None::<&str>, i.default, Message::Output(i.id)).into());
                 }
             }
             if let Some(p) = &panel.media.player {
@@ -824,14 +1227,31 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
         Dropdown::Bluetooth => {
             let bt = &panel.bt;
             let mut items = vec![status_header(look, "Bluetooth", Some(k::toggle(look, bt.powered, Message::BluetoothPower).into()))];
+            if let Some(q) = &panel.question {
+                use bluetooth::Ask;
+                let (name, it) = if q.name.is_empty() { ("a device", "the device") } else { (q.name.as_str(), q.name.as_str()) };
+                let (words, answer) = match &q.ask {
+                    Ask::Confirm(code) => (format!("Pair with {name}? Check that it shows {code:06}."), true),
+                    Ask::Allow => (format!("Pair with {name}? It is asking to pair."), true),
+                    Ask::TypePasskey(code) => (format!("Type {code:06} on {it}, then press Enter."), false),
+                    Ask::TypePin(pin) => (format!("Type {pin} on {it}, then press Enter."), false),
+                };
+                items.push(status_label(look, words));
+                let mut buttons = row![Space::new().width(Length::Fill), k::button(look, kindling::ButtonKind::Secondary, "Cancel", Message::Answer(false))].spacing(space::XS);
+                if answer {
+                    buttons = buttons.push(k::button(look, kindling::ButtonKind::Primary, "Pair", Message::Answer(true)));
+                }
+                items.push(iced::widget::container(buttons).padding([space::XS, space::SM]).into());
+                return placed_menu(panel, &status, which, strip, status_menu(look, items).into());
+            }
             if !bt.available {
                 items.push(status_label(look, "No Bluetooth adapter"));
             } else if !bt.powered {
                 items.push(status_label(look, "Bluetooth is off"));
-            } else if bt.devices.is_empty() {
-                items.push(status_label(look, "No paired devices"));
             } else {
-                items.push(status_label(look, "Devices"));
+                if !bt.devices.is_empty() {
+                    items.push(status_label(look, "Devices"));
+                }
                 for (i, d) in bt.devices.iter().enumerate() {
                     let detail = match (d.connected, d.battery) {
                         (true, Some(b)) => Some(format!("Connected · {b}%")),
@@ -840,6 +1260,17 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                     };
                     let glyph = if d.connected { Icon::BluetoothConnected } else { Icon::Bluetooth };
                     items.push(status_choice(look, glyph, d.name.as_str(), detail, d.connected, Message::BluetoothDevice(i)).into());
+                }
+                items.push(status_label(look, "Nearby"));
+                if bt.nearby.is_empty() {
+                    items.push(status_label(look, if bt.discovering { "Looking for devices…" } else { "No devices found" }));
+                }
+                for (i, d) in bt.nearby.iter().enumerate() {
+                    let detail = (panel.pairing.as_deref() == Some(d.path.as_str())).then_some("Pairing…");
+                    items.push(status_choice(look, Icon::Bluetooth, d.name.as_str(), detail, false, Message::Pair(i)).into());
+                }
+                if let Some(name) = &panel.pair_failed {
+                    items.push(status_label(look, format!("Couldn't pair with {name}.")));
                 }
             }
             items.push(k::menu_separator(look));
@@ -884,10 +1315,20 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
         }
     };
 
-    // Drop each menu under its own icon. Distance from the screen's right edge to
-    // the icon's right edge: bar padding, the clock, search, then 36 px per icon.
+    placed_menu(panel, &status, which, strip, menu)
+}
+
+/// The bar with `menu` dropped under its own icon. Distance from the screen's
+/// right edge to the icon's right edge: bar padding, the clock, search, then
+/// 36 px per icon. The Brasa menu and About hang from the left; the clock's
+/// menu from the right edge.
+fn placed_menu<'a>(panel: &'a Panel, status: &[(Dropdown, Icon)], which: Dropdown, strip: impl Into<Element<'a, Message>>, menu: Element<'a, Message>) -> Element<'a, Message> {
+    let _ = panel;
     let placed = match which {
-        Dropdown::System => iced::widget::container(menu).padding([space::XS, space::XS]).align_left(Length::Fill),
+        Dropdown::System | Dropdown::About => iced::widget::container(menu).padding([space::XS, space::XS]).align_left(Length::Fill),
+        Dropdown::Clock => iced::widget::container(menu)
+            .padding(iced::Padding { top: space::XS, right: space::XS, bottom: 0.0, left: 0.0 })
+            .align_right(Length::Fill),
         other => {
             let index = status.iter().position(|(d, _)| *d == other).unwrap_or(0);
             let icons_after = (status.len() - index) as f32; // this icon's right side onwards, plus search
@@ -899,7 +1340,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     };
     // Clicking anywhere outside the menu closes it.
     let below = iced::widget::mouse_area(iced::widget::container(placed).width(Length::Fill).height(Length::Fill)).on_press(Message::Close);
-    iced::widget::column![strip, below].into()
+    iced::widget::column![strip.into(), below].into()
 }
 
 fn wifi_glyph(strength: u8) -> Icon {
@@ -947,6 +1388,21 @@ mod tests {
         assert_eq!(battery_words(&b(100, false, true, None)), "Fully charged");
         assert_eq!(battery_glyph(&b(5, false, false, None)), Icon::BatteryEmpty);
         assert_eq!(battery_glyph(&b(50, true, false, None)), Icon::BatteryCharging);
+    }
+
+    #[test]
+    fn calendar_months_start_on_monday() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let (title, weeks, day) = month_grid(today, 0);
+        assert_eq!(title, "December 2026");
+        assert_eq!(day, Some(12));
+        // 1 December 2026 is a Tuesday.
+        assert_eq!(weeks[0], [None, Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]);
+        assert_eq!(weeks.last().unwrap()[3], Some(31));
+        let (title, weeks, day) = month_grid(today, 2);
+        assert_eq!((title.as_str(), day), ("February 2027", None));
+        assert_eq!(weeks.iter().flatten().flatten().count(), 28);
+        assert_eq!(month_grid(today, -12).0, "December 2025");
     }
 
     #[test]

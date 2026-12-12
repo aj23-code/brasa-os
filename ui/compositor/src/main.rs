@@ -73,6 +73,8 @@ fn main() {
     // Children find us through WAYLAND_DISPLAY; X11 apps through xwayland-satellite.
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
     std::env::set_var("XDG_SESSION_TYPE", "wayland");
+    // Kindling panels use their light "liquid" tint only when we blur behind them.
+    std::env::set_var("KINDLING_GLASS", if state.backend.blurs() { "liquid" } else { "solid" });
     if std::env::var_os("XDG_CURRENT_DESKTOP").is_none() {
         std::env::set_var("XDG_CURRENT_DESKTOP", "Brasa");
     }
@@ -140,7 +142,7 @@ fn start_xwayland(socket: &OsStr) {
 /// Tell D-Bus and systemd where the display is, so apps started by them (portals,
 /// notifications, anything activated on demand) can reach it.
 fn export_environment() {
-    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
+    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS"];
     let present: Vec<&str> = vars.iter().copied().filter(|v| std::env::var_os(v).is_some()).collect();
     let ok = Command::new("dbus-update-activation-environment").arg("--systemd").args(&present).status();
     if ok.map(|s| !s.success()).unwrap_or(true) {

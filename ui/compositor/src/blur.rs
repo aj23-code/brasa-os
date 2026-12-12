@@ -10,11 +10,14 @@
 //!    up: cheap, and smooth for large radii),
 //! 3. draws the blurred texture under each glass panel, masked by the panel's
 //!    own pixels (blur only where the panel draws glass, none in its transparent
-//!    corners or around its shadow), with the material's saturation boost.
+//!    corners or around its shadow), as "liquid glass": saturated, toned into
+//!    the material's brightness range (so the panel's light tint keeps text
+//!    readable over a white window), bent near the edges like the rim of a
+//!    thick lens, with light catching the edges that face up and left.
 //!
-//! Strength and saturation come from Kindling's glass tokens. Software GPUs skip
-//! it: the tint alone stays readable (its alpha is a floor that passes contrast
-//! without blur).
+//! Everything comes from Kindling's glass tokens. Software GPUs skip it, and
+//! panels then use the heavier solid tint (they know from `KINDLING_GLASS`,
+//! which the compositor sets only when it blurs).
 
 use smithay::{
     backend::{
@@ -38,6 +41,12 @@ pub struct Glass {
     pub radius: f32,
     /// Saturation of the blurred backdrop (Kindling `Glass::saturation`).
     pub saturation: f32,
+    /// Backdrop brightness range, floor and ceiling (`Glass::backdrop`).
+    pub backdrop: [f32; 2],
+    /// Width of the bending band along the edges, logical px (`Glass::refraction`).
+    pub refraction: f32,
+    /// The rim light's colour and strength (`Glass::highlight`).
+    pub highlight: [f32; 4],
 }
 
 /// Which panels are glass, and which material: decided by namespace.
@@ -53,7 +62,8 @@ pub fn glass_for_namespace(namespace: &str, mode: kindling::Mode) -> Option<Glas
         Material::Regular
     };
     let g = mode.palette().glass(material);
-    Some(Glass { radius: g.blur, saturation: g.saturation })
+    let h = g.highlight;
+    Some(Glass { radius: g.blur, saturation: g.saturation, backdrop: g.backdrop, refraction: g.refraction, highlight: [h.r, h.g, h.b, h.a] })
 }
 
 const DOWN_SHADER: &str = r#"
@@ -117,7 +127,8 @@ void main() {
 }
 "#;
 
-/// Draws the blurred backdrop, masked by the panel's alpha, with saturation.
+/// Draws the blurred backdrop under a panel as liquid glass, masked by the
+/// panel's alpha.
 const MASK_SHADER: &str = r#"
 //_DEFINES_
 #if defined(EXTERNAL)
@@ -141,17 +152,69 @@ uniform vec4 mask_rect;
 uniform float flip_y;
 uniform float use_mask;
 uniform float saturation;
-void main() {
-    vec3 c = texture2D(tex, v_coords).rgb;
+// Backdrop brightness floor and ceiling.
+uniform vec2 tone;
+// Width of the bending band along the edges, in framebuffer pixels.
+uniform float refraction;
+// Rim light: colour, and strength in a.
+uniform vec4 highlight;
+// One framebuffer pixel in the backdrop texture's coordinates.
+uniform vec2 tex_px;
+
+// How much of the panel at uv is glass: liquid glass tints start at 20%
+// alpha; the soft shadows around panels stay fainter, so they get none.
+// Past the panel's buffer counts as more of the same, so glass that runs
+// into the screen edge (the bar) gets no edge there.
+float glass_at(vec2 uv) {
+    return smoothstep(0.12, 0.18, texture2D(mask, clamp(uv, 0.0, 1.0)).a);
+}
+
+// Points into the glass, longer the closer an edge is within `d` pixels.
+vec2 inward(vec2 uv, vec2 px, float d) {
+    vec2 sx = vec2(px.x * d, 0.0);
+    vec2 sy = vec2(0.0, px.y * d);
+    return vec2(glass_at(uv + sx) - glass_at(uv - sx), glass_at(uv + sy) - glass_at(uv - sy));
+}
+
+vec3 backdrop(vec2 at) {
+    vec3 c = texture2D(tex, at).rgb;
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = clamp(mix(vec3(luma), c, saturation), 0.0, 1.0);
-    float m = 1.0;
-    if (use_mask > 0.5) {
-        vec2 uv = (gl_FragCoord.xy - mask_rect.xy) / mask_rect.zw;
-        if (flip_y > 0.5) { uv.y = 1.0 - uv.y; }
-        // Glass tints start around 30% alpha; soft shadows around panels are
-        // fainter, so they get little or no blur.
-        m = smoothstep(0.04, 0.22, texture2D(mask, uv).a);
+    return tone.x + c * (tone.y - tone.x);
+}
+
+void main() {
+    if (use_mask < 0.5) {
+        gl_FragColor = vec4(backdrop(v_coords), 1.0) * alpha;
+        return;
+    }
+    vec2 uv = (gl_FragCoord.xy - mask_rect.xy) / mask_rect.zw;
+    if (flip_y > 0.5) { uv.y = 1.0 - uv.y; }
+    float m = glass_at(uv);
+    if (m < 0.003) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+    vec2 px = 1.0 / mask_rect.zw;
+
+    // The lens: within `refraction` pixels of an edge the backdrop is drawn
+    // from further out, the more so the nearer the edge (three distances give
+    // a smooth ramp), and red, green and blue bend slightly apart.
+    vec2 wide = inward(uv, px, refraction) + inward(uv, px, refraction * 0.5) + inward(uv, px, refraction * 0.25);
+    float edge = clamp(length(wide) / 3.0, 0.0, 1.0);
+    vec2 out_dir = edge > 0.001 ? -normalize(wide) : vec2(0.0);
+    if (flip_y > 0.5) { out_dir.y = -out_dir.y; }
+    vec2 bend = out_dir * edge * edge * refraction * tex_px;
+    vec3 c = vec3(backdrop(v_coords + bend * 1.06).r, backdrop(v_coords + bend).g, backdrop(v_coords + bend * 0.94).b);
+
+    // Light catching the rim: on edges facing up, fading round the corners,
+    // none on the sides and bottom (so it never reads as an outline).
+    vec2 thin = inward(uv, px, 1.5);
+    float rim = clamp(length(thin), 0.0, 1.0);
+    if (rim > 0.001) {
+        vec2 n = -normalize(thin);
+        float facing = max(dot(n, normalize(vec2(-0.35, -1.0))), 0.0);
+        c = mix(c, highlight.rgb, clamp(rim * facing * facing * highlight.a * 1.2, 0.0, 1.0));
     }
     gl_FragColor = vec4(c, 1.0) * m * alpha;
 }
@@ -182,6 +245,10 @@ impl BlurShaders {
                         UniformName::new("flip_y", UniformType::_1f),
                         UniformName::new("use_mask", UniformType::_1f),
                         UniformName::new("saturation", UniformType::_1f),
+                        UniformName::new("tone", UniformType::_2f),
+                        UniformName::new("refraction", UniformType::_1f),
+                        UniformName::new("highlight", UniformType::_4f),
+                        UniformName::new("tex_px", UniformType::_2f),
                     ],
                 )?,
             })
@@ -342,7 +409,7 @@ impl OutputBlur {
             texture: blurred.clone(),
             mask,
             program: shaders.mask.clone(),
-            saturation: glass.saturation,
+            glass: Glass { refraction: glass.refraction * scale.x as f32, ..glass },
             output_size: self.size,
         }
     }
@@ -362,7 +429,8 @@ pub struct BlurElement {
     texture: GlesTexture,
     mask: Option<GlesTexture>,
     program: GlesTexProgram,
-    saturation: f32,
+    /// The material, with `refraction` in physical px.
+    glass: Glass,
     output_size: Size<i32, Physical>,
 }
 
@@ -421,7 +489,12 @@ impl RenderElement<GlesRenderer> for BlurElement {
                 Uniform::new("mask_rect", (rect.loc.x as f32, rect.loc.y as f32, rect.size.w as f32, rect.size.h as f32)),
                 Uniform::new("flip_y", if flip { 1.0f32 } else { 0.0 }),
                 Uniform::new("use_mask", if mask_id.is_some() { 1.0f32 } else { 0.0 }),
-                Uniform::new("saturation", self.saturation),
+                Uniform::new("saturation", self.glass.saturation),
+                Uniform::new("tone", (self.glass.backdrop[0], self.glass.backdrop[1])),
+                Uniform::new("refraction", self.glass.refraction),
+                Uniform::new("highlight", (self.glass.highlight[0], self.glass.highlight[1], self.glass.highlight[2], self.glass.highlight[3])),
+                // The backdrop texture spans the whole output.
+                Uniform::new("tex_px", (1.0 / self.output_size.w.max(1) as f32, 1.0 / self.output_size.h.max(1) as f32)),
             ],
         );
         if mask_id.is_some() {

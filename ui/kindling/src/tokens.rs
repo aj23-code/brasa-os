@@ -113,21 +113,42 @@ pub struct Status {
     pub danger_fill_pressed: Color,
 }
 
-/// One glass material. `tint` alpha is a floor: text stays readable over any
-/// backdrop even with no blur (for example on Plasma). Brasa's compositor adds
-/// the blur; "reduce transparency" swaps the tint for an opaque surface.
+/// One glass material, in two strengths. Under Brasa's compositor the glass is
+/// "liquid": a light `tint` over a backdrop the compositor blurs, tones into
+/// `backdrop` (so text stays readable over a white window) and bends at the
+/// edges (`refraction`), with a light catching the rim. Without that (Plasma,
+/// software GPUs) panels use `solid_tint`, whose alpha alone keeps text
+/// readable over any backdrop. "Reduce transparency" will swap both for an
+/// opaque surface.
 #[derive(Clone, Copy, Debug)]
 pub struct Glass {
+    /// Tint over the compositor's blurred, toned backdrop.
     pub tint: Color,
-    /// Thin outline around the surface.
+    /// Tint when nothing blurs or tones the backdrop.
+    pub solid_tint: Color,
+    /// The compositor squeezes the backdrop's brightness into [floor, ceiling]
+    /// (0-1, in sRGB) before the tint goes over it.
+    pub backdrop: [f32; 2],
+    /// Width in logical px of the band along the edges where the backdrop
+    /// bends, like the rim of a thick lens.
+    pub refraction: f32,
+    /// Thin outline around the surface (unused: glass has no outlines).
     pub rim: Color,
-    /// 1px highlight along the top edge.
+    /// Light catching the edges that face up and left (compositor-side).
     pub highlight: Color,
     /// Background blur radius in logical px (compositor-side).
     pub blur: f32,
     /// Saturation boost of the blurred backdrop (compositor-side).
     pub saturation: f32,
 }
+
+/// Dark glass dims what is behind it to at most 55% brightness; light glass
+/// lifts it to at least 50%. That is what lets the tint stay light.
+const DARK_BACKDROP: [f32; 2] = [0.0, 0.55];
+const LIGHT_BACKDROP: [f32; 2] = [0.5, 1.0];
+/// Clear glass (the dock) carries no text, so it barely tones what is behind it.
+const DARK_CLEAR_BACKDROP: [f32; 2] = [0.0, 0.85];
+const LIGHT_CLEAR_BACKDROP: [f32; 2] = [0.2, 1.0];
 
 const fn rgb(hex: u32) -> Color {
     Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -171,10 +192,10 @@ pub const DARK: Palette = Palette {
     control_hover: rgba(0xFFECDC, 0.16),
     control_pressed: rgba(0xFFECDC, 0.12),
     glass: [
-        Glass { tint: rgba(0x2A1E18, 0.72), rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 24.0, saturation: 1.5 },
-        Glass { tint: rgba(0x2A1E18, 0.80), rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 32.0, saturation: 1.5 },
-        Glass { tint: rgba(0x2A1E18, 0.88), rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 48.0, saturation: 1.5 },
-        Glass { tint: rgba(0x2A1E18, 0.30), rim: rgba(0xFFE6D2, 0.22), highlight: rgba(0xFFECDC, 0.40), blur: 24.0, saturation: 1.8 },
+        Glass { tint: rgba(0x2A1E18, 0.31), solid_tint: rgba(0x2A1E18, 0.72), backdrop: DARK_BACKDROP, refraction: 8.0, rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 4.0, saturation: 1.6 },
+        Glass { tint: rgba(0x2A1E18, 0.32), solid_tint: rgba(0x2A1E18, 0.80), backdrop: DARK_BACKDROP, refraction: 14.0, rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 8.0, saturation: 1.6 },
+        Glass { tint: rgba(0x2A1E18, 0.55), solid_tint: rgba(0x2A1E18, 0.88), backdrop: DARK_BACKDROP, refraction: 14.0, rim: rgba(0xFFE6D2, 0.14), highlight: rgba(0xFFECDC, 0.30), blur: 16.0, saturation: 1.5 },
+        Glass { tint: rgba(0x2A1E18, 0.20), solid_tint: rgba(0x2A1E18, 0.30), backdrop: DARK_CLEAR_BACKDROP, refraction: 18.0, rim: rgba(0xFFE6D2, 0.22), highlight: rgba(0xFFECDC, 0.40), blur: 3.0, saturation: 1.8 },
     ],
     shadow: rgba(0x000000, 0.40),
 };
@@ -204,10 +225,10 @@ pub const LIGHT: Palette = Palette {
     control_hover: rgba(0x2A1E18, 0.12),
     control_pressed: rgba(0x2A1E18, 0.09),
     glass: [
-        Glass { tint: rgba(0xFFFCF9, 0.66), rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 24.0, saturation: 1.5 },
-        Glass { tint: rgba(0xFFFCF9, 0.76), rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 32.0, saturation: 1.5 },
-        Glass { tint: rgba(0xFFFCF9, 0.86), rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 48.0, saturation: 1.5 },
-        Glass { tint: rgba(0xFFFCF9, 0.36), rim: rgba(0xFFFFFF, 0.55), highlight: rgba(0xFFFFFF, 0.95), blur: 24.0, saturation: 1.8 },
+        Glass { tint: rgba(0xFFFCF9, 0.25), solid_tint: rgba(0xFFFCF9, 0.66), backdrop: LIGHT_BACKDROP, refraction: 8.0, rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 4.0, saturation: 1.6 },
+        Glass { tint: rgba(0xFFFCF9, 0.27), solid_tint: rgba(0xFFFCF9, 0.76), backdrop: LIGHT_BACKDROP, refraction: 14.0, rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 8.0, saturation: 1.6 },
+        Glass { tint: rgba(0xFFFCF9, 0.55), solid_tint: rgba(0xFFFCF9, 0.86), backdrop: LIGHT_BACKDROP, refraction: 14.0, rim: rgba(0x2A1E18, 0.10), highlight: rgba(0xFFFFFF, 0.95), blur: 16.0, saturation: 1.5 },
+        Glass { tint: rgba(0xFFFCF9, 0.22), solid_tint: rgba(0xFFFCF9, 0.36), backdrop: LIGHT_CLEAR_BACKDROP, refraction: 18.0, rim: rgba(0xFFFFFF, 0.55), highlight: rgba(0xFFFFFF, 0.95), blur: 3.0, saturation: 1.8 },
     ],
     shadow: rgba(0x2A1E18, 0.14),
 };
@@ -239,11 +260,19 @@ mod tests {
         )
     }
 
-    /// Lowest contrast of `text` on `glass` over every grey backdrop from black to white.
-    fn worst_on_glass(text: Color, glass: &Glass) -> f32 {
-        (0..=255u8)
-            .map(|g| contrast(text, over(glass.tint, Color::from_rgb8(g, g, g))))
-            .fold(f32::MAX, f32::min)
+    /// Lowest contrast of `text` on `glass` over every grey backdrop from black
+    /// to white: (solid tint over it as is, liquid tint over it once the
+    /// compositor has toned it into the glass's backdrop range).
+    fn worst_on_glass(text: Color, glass: &Glass) -> (f32, f32) {
+        let [floor, ceiling] = glass.backdrop;
+        (0..=255u8).fold((f32::MAX, f32::MAX), |(solid, liquid), g| {
+            let v = g as f32 / 255.0;
+            let toned = floor + v * (ceiling - floor);
+            (
+                solid.min(contrast(text, over(glass.solid_tint, Color::from_rgb(v, v, v)))),
+                liquid.min(contrast(text, over(glass.tint, Color::from_rgb(toned, toned, toned)))),
+            )
+        })
     }
 
     fn check(name: &str, ratio: f32, min: f32) {
@@ -268,11 +297,31 @@ mod tests {
         for (label, fill) in [("danger fill", p.status.danger_fill), ("danger pressed", p.status.danger_fill_pressed)] {
             check(&format!("{name} white on {label}"), contrast(p.accent.on_fill, fill), 4.5);
         }
+        // Primary text: 4.5:1 on every glass. Secondary text: 4.5:1 on solid
+        // and thick glass; liquid regular glass trades it down to 3:1 (WCAG's
+        // floor for large text and UI parts) to show more of what is behind.
         for (label, m) in [("thin", Material::Thin), ("regular", Material::Regular), ("thick", Material::Thick)] {
-            check(&format!("{name} primary on {label} glass"), worst_on_glass(p.text.primary, p.glass(m)), 4.5);
+            let (solid, liquid) = worst_on_glass(p.text.primary, p.glass(m));
+            check(&format!("{name} primary on solid {label} glass"), solid, 4.5);
+            check(&format!("{name} primary on liquid {label} glass"), liquid, 4.5);
         }
-        for (label, m) in [("regular", Material::Regular), ("thick", Material::Thick)] {
-            check(&format!("{name} on-glass secondary on {label} glass"), worst_on_glass(p.text.on_glass, p.glass(m)), 4.5);
+        for (label, m, liquid_min) in [("regular", Material::Regular, 3.0), ("thick", Material::Thick, 4.5)] {
+            let (solid, liquid) = worst_on_glass(p.text.on_glass, p.glass(m));
+            check(&format!("{name} on-glass secondary on solid {label} glass"), solid, 4.5);
+            check(&format!("{name} on-glass secondary on liquid {label} glass"), liquid, liquid_min);
+        }
+    }
+
+    /// The compositor finds glass by its alpha (above ~0.12, see the
+    /// compositor's blur.rs), so every liquid tint must stay above that and
+    /// above the lightened shadow liquid glass casts.
+    #[test]
+    fn liquid_glass_stands_out_from_its_shadow() {
+        for p in [&DARK, &LIGHT] {
+            for g in &p.glass {
+                assert!(g.tint.a >= 0.18, "liquid tint {} too faint to find", g.tint.a);
+                assert!(g.tint.a > p.shadow.a * 0.35 + 0.04);
+            }
         }
     }
 
