@@ -56,7 +56,15 @@ fn main() -> iced::Result {
         view,
     )
     .title("Kindling gallery")
-    .window_size((1040.0, 640.0))
+    .window(iced::window::Settings {
+        size: iced::Size::new(1040.0, 640.0),
+        // Its app id: how docks and the window list know it.
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: "kindling-gallery".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
     .scale_factor(move |_| size.scale())
     .default_font(Font::with_name(UI_FAMILY));
     for var in ["KINDLING_FONT", "KINDLING_DISPLAY_FONT"] {

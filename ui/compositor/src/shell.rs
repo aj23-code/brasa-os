@@ -52,6 +52,9 @@ pub struct WindowData {
     /// placed at): if the app then changes size, it is centred again. Cleared
     /// once the user moves or resizes it.
     pub auto_placed: Option<Size<i32, Logical>>,
+    /// Minimised, and where it was when it was.
+    pub minimized: bool,
+    pub minimized_at: Option<Point<i32, Logical>>,
     /// The window's shadow, kept so the damage tracker sees the same element.
     pub shadow: Option<(crate::render::ShadowKey, smithay::backend::renderer::gles::element::PixelShaderElement)>,
 }
@@ -139,6 +142,7 @@ pub fn new_toplevel(state: &mut Brasa, surface: ToplevelSurface) {
 
 pub fn toplevel_destroyed(state: &mut Brasa, surface: &ToplevelSurface) {
     state.unmapped.retain(|w| w.toplevel().map(|t| t != surface).unwrap_or(true));
+    state.minimized.retain(|w| w.toplevel().map(|t| t != surface).unwrap_or(true));
     let window = state.space.elements().find(|w| w.toplevel() == Some(surface)).cloned();
     if let Some(window) = window {
         state.space.unmap_elem(&window);
@@ -356,7 +360,7 @@ pub fn focus_top_window(state: &mut Brasa) {
 /// Mark the window holding keyboard focus as active (apps draw it brighter, and
 /// its title bar gets the focused colours).
 pub fn update_activation(state: &mut Brasa, focused: Option<WlSurface>) {
-    for window in state.space.elements().chain(state.unmapped.iter()) {
+    for window in state.space.elements().chain(state.unmapped.iter()).chain(state.minimized.iter()) {
         let active = match (&focused, window.toplevel()) {
             (Some(f), Some(t)) => {
                 let mut root = f.clone();
@@ -541,6 +545,50 @@ pub fn outputs_changed(state: &mut Brasa) {
         }
     }
     state.queue_redraw_all();
+}
+
+/// Minimise a window: it leaves the screen until the dock (or the app) brings
+/// it back. Focus moves to the next window.
+pub fn minimize(state: &mut Brasa, window: &Window) {
+    if state.config.mode == ShellMode::Kiosk || WindowData::with(window, |d| d.minimized) {
+        return;
+    }
+    let at = state.space.element_location(window);
+    WindowData::with(window, |d| {
+        d.minimized = true;
+        d.minimized_at = at;
+        d.hover = None;
+        d.pressed = None;
+    });
+    state.space.unmap_elem(window);
+    state.minimized.push(window.clone());
+    focus_top_window(state);
+    state.queue_redraw_all();
+}
+
+/// Bring a minimised window back where it was, in front, focused.
+pub fn restore_minimized(state: &mut Brasa, window: &Window) {
+    let Some(i) = state.minimized.iter().position(|w| w == window) else { return };
+    state.minimized.remove(i);
+    let at = WindowData::with(window, |d| {
+        d.minimized = false;
+        d.title_dirty = true;
+        d.minimized_at.take()
+    });
+    let loc = at.unwrap_or_else(|| {
+        let area = state.active_output().map(|o| usable_area(state, &o)).unwrap_or_default();
+        Point::from((area.loc.x + 40, area.loc.y + 40 + top_decoration_height(window)))
+    });
+    state.space.map_element(window.clone(), loc, true);
+    focus_window(state, window, SERIAL_COUNTER.next_serial());
+}
+
+/// Minimise the focused window (Super+M).
+pub fn minimize_focused(state: &mut Brasa) {
+    let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
+    if let Some(window) = focused.and_then(|f| state.window_for_surface(&f)) {
+        minimize(state, &window);
+    }
 }
 
 /// Close the focused window (asks the app; it may show a save prompt).

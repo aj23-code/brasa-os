@@ -2178,6 +2178,8 @@ dependencies = [
  "iced",
  "iced_layershell",
  "kindling",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

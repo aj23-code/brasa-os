@@ -1,0 +1,474 @@
+//! Background blur behind Kindling's glass panels (the bar, dock, menus).
+//!
+//! Kindling's glass is a translucent tint that "relies on compositor blur"
+//! (tokens.rs). Panels opt in through their layer-shell namespace: anything
+//! named `kindling-*` (or the test panels' `brasa-kindling-*`) is glass. Each
+//! frame with such a panel on screen, the compositor:
+//!
+//! 1. draws everything below the panels (windows, wallpaper) into a texture,
+//! 2. blurs it with a dual-Kawase filter (a few half-size steps down and back
+//!    up: cheap, and smooth for large radii),
+//! 3. draws the blurred texture under each glass panel, masked by the panel's
+//!    own pixels (blur only where the panel draws glass, none in its transparent
+//!    corners or around its shadow), with the material's saturation boost.
+//!
+//! Strength and saturation come from Kindling's glass tokens. Software GPUs skip
+//! it: the tint alone stays readable (its alpha is a floor that passes contrast
+//! without blur).
+
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            element::{surface::WaylandSurfaceRenderElement, Element, Id, Kind, RenderElement, UnderlyingStorage},
+            gles::{ffi, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType},
+            utils::{draw_render_elements, CommitCounter},
+            Bind, Frame, Offscreen, Renderer, Texture,
+        },
+    },
+    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform},
+};
+
+use crate::theme::Rgba;
+
+/// Blur strength for a panel, from Kindling's glass material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glass {
+    /// Blur radius in logical px (Kindling `Glass::blur`).
+    pub radius: f32,
+    /// Saturation of the blurred backdrop (Kindling `Glass::saturation`).
+    pub saturation: f32,
+}
+
+/// Which panels are glass, and which material: decided by namespace.
+pub fn glass_for_namespace(namespace: &str, mode: kindling::Mode) -> Option<Glass> {
+    use kindling::Material;
+    let name = namespace.strip_prefix("brasa-").unwrap_or(namespace);
+    let rest = name.strip_prefix("kindling")?;
+    let material = if rest.contains("dock") {
+        Material::Clear
+    } else if rest.contains("bar") || rest.contains("pill") {
+        Material::Thin
+    } else {
+        Material::Regular
+    };
+    let g = mode.palette().glass(material);
+    Some(Glass { radius: g.blur, saturation: g.saturation })
+}
+
+const DOWN_SHADER: &str = r#"
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform vec2 halfpixel;
+uniform float offset;
+void main() {
+    vec2 o = halfpixel * offset;
+    vec4 sum = texture2D(tex, v_coords) * 4.0;
+    sum += texture2D(tex, v_coords - o);
+    sum += texture2D(tex, v_coords + o);
+    sum += texture2D(tex, v_coords + vec2(o.x, -o.y));
+    sum += texture2D(tex, v_coords - vec2(o.x, -o.y));
+    gl_FragColor = sum / 8.0 * alpha;
+}
+"#;
+
+const UP_SHADER: &str = r#"
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform vec2 halfpixel;
+uniform float offset;
+void main() {
+    vec2 o = halfpixel * offset;
+    vec4 sum = texture2D(tex, v_coords + vec2(-o.x * 2.0, 0.0));
+    sum += texture2D(tex, v_coords + vec2(-o.x, o.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(0.0, o.y * 2.0));
+    sum += texture2D(tex, v_coords + vec2(o.x, o.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(o.x * 2.0, 0.0));
+    sum += texture2D(tex, v_coords + vec2(o.x, -o.y)) * 2.0;
+    sum += texture2D(tex, v_coords + vec2(0.0, -o.y * 2.0));
+    sum += texture2D(tex, v_coords + vec2(-o.x, -o.y)) * 2.0;
+    gl_FragColor = sum / 12.0 * alpha;
+}
+"#;
+
+/// Draws the blurred backdrop, masked by the panel's alpha, with saturation.
+const MASK_SHADER: &str = r#"
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform sampler2D mask;
+// The panel's rectangle in framebuffer pixels; flip_y when the framebuffer
+// runs bottom-up relative to the panel's buffer.
+uniform vec4 mask_rect;
+uniform float flip_y;
+uniform float use_mask;
+uniform float saturation;
+void main() {
+    vec3 c = texture2D(tex, v_coords).rgb;
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = clamp(mix(vec3(luma), c, saturation), 0.0, 1.0);
+    float m = 1.0;
+    if (use_mask > 0.5) {
+        vec2 uv = (gl_FragCoord.xy - mask_rect.xy) / mask_rect.zw;
+        if (flip_y > 0.5) { uv.y = 1.0 - uv.y; }
+        // Glass tints start around 30% alpha; soft shadows around panels are
+        // fainter, so they get little or no blur.
+        m = smoothstep(0.04, 0.22, texture2D(mask, uv).a);
+    }
+    gl_FragColor = vec4(c, 1.0) * m * alpha;
+}
+"#;
+
+#[derive(Clone)]
+pub struct BlurShaders {
+    down: GlesTexProgram,
+    up: GlesTexProgram,
+    mask: GlesTexProgram,
+}
+
+impl BlurShaders {
+    pub fn get(renderer: &mut GlesRenderer) -> Option<BlurShaders> {
+        if let Some(s) = renderer.egl_context().user_data().get::<BlurShaders>() {
+            return Some(s.clone());
+        }
+        let pass = [UniformName::new("halfpixel", UniformType::_2f), UniformName::new("offset", UniformType::_1f)];
+        let compiled = (|| {
+            Ok::<_, GlesError>(BlurShaders {
+                down: renderer.compile_custom_texture_shader(DOWN_SHADER, &pass)?,
+                up: renderer.compile_custom_texture_shader(UP_SHADER, &pass)?,
+                mask: renderer.compile_custom_texture_shader(
+                    MASK_SHADER,
+                    &[
+                        UniformName::new("mask", UniformType::_1i),
+                        UniformName::new("mask_rect", UniformType::_4f),
+                        UniformName::new("flip_y", UniformType::_1f),
+                        UniformName::new("use_mask", UniformType::_1f),
+                        UniformName::new("saturation", UniformType::_1f),
+                    ],
+                )?,
+            })
+        })();
+        match compiled {
+            Ok(s) => {
+                renderer.egl_context().user_data().insert_if_missing(|| s.clone());
+                Some(s)
+            }
+            Err(err) => {
+                tracing::warn!("could not compile blur shaders ({err}); glass panels drawn without blur");
+                None
+            }
+        }
+    }
+}
+
+/// Number of half-size steps, and the sample offset per step, for a radius in
+/// physical px. Dual-Kawase reaches roughly offset * 2^(steps+1).
+pub fn passes_for(radius_px: f32) -> (usize, f32) {
+    let r = radius_px.max(1.0);
+    let steps = ((r / 3.0).log2().ceil() as i32).clamp(1, 5) as usize;
+    let offset = (r / (1 << (steps + 1)) as f32 * 1.5).clamp(1.0, 4.0);
+    (steps, offset)
+}
+
+/// Per-output textures, kept between frames.
+#[derive(Default)]
+pub struct OutputBlur {
+    size: Size<i32, Physical>,
+    /// levels[0] is full size (the backdrop), each next one half the size.
+    levels: Vec<GlesTexture>,
+    /// Stable identities for each panel's blur element, by surface.
+    ids: std::collections::HashMap<smithay::reexports::wayland_server::backend::ObjectId, Id>,
+    commit: CommitCounter,
+}
+
+fn clamp_texture(renderer: &mut GlesRenderer, tex: &GlesTexture) {
+    let id = tex.tex_id();
+    let _ = renderer.with_context(|gl| unsafe {
+        gl.BindTexture(ffi::TEXTURE_2D, id);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+    });
+}
+
+impl OutputBlur {
+    fn ensure(&mut self, renderer: &mut GlesRenderer, size: Size<i32, Physical>, steps: usize) -> Result<(), GlesError> {
+        if self.size == size && self.levels.len() == steps + 1 {
+            return Ok(());
+        }
+        self.levels.clear();
+        for i in 0..=steps {
+            let s = Size::<i32, Buffer>::from(((size.w >> i).max(1), (size.h >> i).max(1)));
+            let tex: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, s)?;
+            clamp_texture(renderer, &tex);
+            self.levels.push(tex);
+        }
+        self.size = size;
+        Ok(())
+    }
+
+    /// Draw `below` (everything under the panels) and blur it. Returns the
+    /// blurred texture (half the output size) to sample under each panel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blur<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: &BlurShaders,
+        size: Size<i32, Physical>,
+        scale: Scale<f64>,
+        below: &[E],
+        clear: Rgba,
+        radius_px: f32,
+    ) -> Result<GlesTexture, GlesError> {
+        let (steps, offset) = passes_for(radius_px);
+        self.ensure(renderer, size, steps)?;
+        self.commit.increment();
+
+        // 1. The backdrop.
+        {
+            let mut target = renderer.bind(&mut self.levels[0])?;
+            let full = Rectangle::from_size(size);
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(clear.into(), &[full])?;
+            draw_render_elements(&mut frame, scale, below, &[full])?;
+            // Same GL context: later passes are ordered after this one.
+            let _ = frame.finish()?;
+        }
+
+        // 2. Down, then back up to level 1.
+        for i in 1..=steps {
+            let src = self.levels[i - 1].clone();
+            self.pass(renderer, &src, i, &shaders.down, offset)?;
+        }
+        for i in (1..steps).rev() {
+            let src = self.levels[i + 1].clone();
+            self.pass(renderer, &src, i, &shaders.up, offset)?;
+        }
+        Ok(self.levels[1.min(steps)].clone())
+    }
+
+    fn pass(&mut self, renderer: &mut GlesRenderer, src: &GlesTexture, dst: usize, program: &GlesTexProgram, offset: f32) -> Result<(), GlesError> {
+        let src_size = src.size();
+        let dst_size = self.levels[dst].size();
+        let dst_phys = Size::<i32, Physical>::from((dst_size.w, dst_size.h));
+        let mut target = renderer.bind(&mut self.levels[dst])?;
+        let mut frame = renderer.render(&mut target, dst_phys, Transform::Normal)?;
+        let full = Rectangle::from_size(dst_phys);
+        frame.render_texture_from_to(
+            src,
+            Rectangle::from_size(src_size.to_f64()),
+            full,
+            &[full],
+            &[],
+            Transform::Normal,
+            1.0,
+            Some(program),
+            &[
+                Uniform::new("halfpixel", (0.5 / src_size.w as f32, 0.5 / src_size.h as f32)),
+                Uniform::new("offset", offset),
+            ],
+        )?;
+        let _ = frame.finish()?;
+        Ok(())
+    }
+
+    /// The element drawing the blur under one panel surface.
+    pub fn element(
+        &mut self,
+        blurred: &GlesTexture,
+        shaders: &BlurShaders,
+        surface: &WaylandSurfaceRenderElement<GlesRenderer>,
+        surface_id: smithay::reexports::wayland_server::backend::ObjectId,
+        scale: Scale<f64>,
+        glass: Glass,
+    ) -> BlurElement {
+        let geometry = surface.geometry(scale);
+        let mask = match surface.texture() {
+            smithay::backend::renderer::element::surface::WaylandSurfaceTexture::Texture(t) => Some(t.clone()),
+            _ => None,
+        };
+        let id = self.ids.entry(surface_id).or_insert_with(Id::new).clone();
+        // The blurred texture covers the whole output at a fraction of its size.
+        let bs = blurred.size();
+        let fx = bs.w as f64 / self.size.w.max(1) as f64;
+        let fy = bs.h as f64 / self.size.h.max(1) as f64;
+        let src = Rectangle::<f64, Buffer>::new(
+            (geometry.loc.x as f64 * fx, geometry.loc.y as f64 * fy).into(),
+            (geometry.size.w as f64 * fx, geometry.size.h as f64 * fy).into(),
+        );
+        BlurElement {
+            id,
+            commit: self.commit,
+            geometry,
+            src,
+            texture: blurred.clone(),
+            mask,
+            program: shaders.mask.clone(),
+            saturation: glass.saturation,
+            output_size: self.size,
+        }
+    }
+
+    /// Forget panels that are gone.
+    pub fn retain(&mut self, alive: &[smithay::reexports::wayland_server::backend::ObjectId]) {
+        self.ids.retain(|k, _| alive.contains(k));
+    }
+}
+
+#[derive(Debug)]
+pub struct BlurElement {
+    id: Id,
+    commit: CommitCounter,
+    geometry: Rectangle<i32, Physical>,
+    src: Rectangle<f64, Buffer>,
+    texture: GlesTexture,
+    mask: Option<GlesTexture>,
+    program: GlesTexProgram,
+    saturation: f32,
+    output_size: Size<i32, Physical>,
+}
+
+impl Element for BlurElement {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        // What is behind the panel may change any frame.
+        self.commit
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.src
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.geometry
+    }
+    fn kind(&self) -> Kind {
+        Kind::Unspecified
+    }
+}
+
+impl RenderElement<GlesRenderer> for BlurElement {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let transform = frame.transformation();
+        let rect = transform.transform_rect_in(self.geometry, &self.output_size);
+        let flip = matches!(transform, Transform::Flipped180 | Transform::_180);
+        let mask_id = self.mask.as_ref().map(|m| m.tex_id());
+        if let Some(id) = mask_id {
+            frame.with_context(|gl| unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, id);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.ActiveTexture(ffi::TEXTURE0);
+            })?;
+        }
+        let result = frame.render_texture_from_to(
+            &self.texture,
+            src,
+            dst,
+            damage,
+            &[],
+            Transform::Normal,
+            1.0,
+            Some(&self.program),
+            &[
+                Uniform::new("mask", 1i32),
+                Uniform::new("mask_rect", (rect.loc.x as f32, rect.loc.y as f32, rect.size.w as f32, rect.size.h as f32)),
+                Uniform::new("flip_y", if flip { 1.0f32 } else { 0.0 }),
+                Uniform::new("use_mask", if mask_id.is_some() { 1.0f32 } else { 0.0 }),
+                Uniform::new("saturation", self.saturation),
+            ],
+        );
+        if mask_id.is_some() {
+            frame.with_context(|gl| unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                gl.ActiveTexture(ffi::TEXTURE0);
+            })?;
+        }
+        result
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kindling_panels_are_glass_others_are_not() {
+        let dark = kindling::Mode::Dark;
+        assert!(glass_for_namespace("kindling-bar", dark).is_some());
+        assert!(glass_for_namespace("brasa-kindling-panel-test", dark).is_some());
+        assert!(glass_for_namespace("waybar", dark).is_none());
+        assert!(glass_for_namespace("", dark).is_none());
+    }
+
+    #[test]
+    fn materials_follow_the_tokens() {
+        let p = kindling::Mode::Dark.palette();
+        let dock = glass_for_namespace("kindling-dock", kindling::Mode::Dark).unwrap();
+        assert_eq!(dock.radius, p.glass(kindling::Material::Clear).blur);
+        assert_eq!(dock.saturation, p.glass(kindling::Material::Clear).saturation);
+        let menu = glass_for_namespace("kindling-menu", kindling::Mode::Dark).unwrap();
+        assert_eq!(menu.radius, p.glass(kindling::Material::Regular).blur);
+    }
+
+    #[test]
+    fn passes_reach_the_radius() {
+        for r in [8.0f32, 24.0, 32.0, 48.0, 96.0] {
+            let (steps, offset) = passes_for(r);
+            let reach = offset * (1 << (steps + 1)) as f32;
+            assert!(reach >= r * 0.9 && reach <= r * 3.0, "radius {r}: {steps} steps x {offset} reaches {reach}");
+            assert!((1..=5).contains(&steps));
+        }
+    }
+}

@@ -19,9 +19,13 @@ use crate::theme::{Rgba, Theme, BUTTON_GAP, BUTTON_SIZE, TITLEBAR_HEIGHT, TITLE_
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    Minimize,
     Maximize,
     Close,
 }
+
+/// The buttons, left to right.
+pub const BUTTONS: [Button; 3] = [Button::Minimize, Button::Maximize, Button::Close];
 
 /// Where each button sits in a bar of a given width (logical px, bar-relative).
 pub fn button_rect(width: i32, button: Button) -> (i32, i32, i32) {
@@ -30,12 +34,13 @@ pub fn button_rect(width: i32, button: Button) -> (i32, i32, i32) {
     let x = match button {
         Button::Close => close_x,
         Button::Maximize => close_x - BUTTON_GAP - BUTTON_SIZE,
+        Button::Minimize => close_x - 2 * (BUTTON_GAP + BUTTON_SIZE),
     };
     (x, y, BUTTON_SIZE)
 }
 
 pub fn button_at(width: i32, pos: Point<f64, Logical>) -> Option<Button> {
-    [Button::Close, Button::Maximize].into_iter().find(|&b| {
+    BUTTONS.into_iter().find(|&b| {
         let (x, y, s) = button_rect(width, b);
         // Round targets, with a little slack so the edge still counts.
         let cx = x as f64 + s as f64 / 2.0;
@@ -113,7 +118,7 @@ impl Painter {
         }
 
         // Buttons.
-        for button in [Button::Maximize, Button::Close] {
+        for button in BUTTONS {
             let (x, y, size) = button_rect(key.width, button);
             let (cx, cy, r) = ((x as f32 + size as f32 / 2.0) * sf, (y as f32 + size as f32 / 2.0) * sf, size as f32 / 2.0 * sf);
             let hovered = key.hover == Some(button);
@@ -137,7 +142,7 @@ impl Painter {
         }
 
         // Title, centred on the whole bar but kept clear of the buttons.
-        let (buttons_x, _, _) = button_rect(key.width, Button::Maximize);
+        let (buttons_x, _, _) = button_rect(key.width, Button::Minimize);
         let reserve = (key.width - buttons_x) as f32 + 8.0;
         let max_w = (key.width as f32 - 2.0 * reserve).max(0.0) * sf;
         if self.has_fonts && max_w > 20.0 && !key.title.is_empty() {
@@ -238,6 +243,10 @@ fn draw_glyph(pixmap: &mut Pixmap, button: Button, maximized: bool, cx: f32, cy:
             pb.move_to(cx + d, cy - d);
             pb.line_to(cx - d, cy + d);
         }
+        Button::Minimize => {
+            pb.move_to(cx - half, cy);
+            pb.line_to(cx + half, cy);
+        }
         Button::Maximize if maximized => {
             // Restore: two offset squares.
             let s = half * 1.4;
@@ -279,8 +288,10 @@ mod tests {
     #[test]
     fn buttons_sit_inside_the_bar_and_do_not_overlap() {
         let width = 600;
+        let (nx, _, ns) = button_rect(width, Button::Minimize);
         let (mx, my, ms) = button_rect(width, Button::Maximize);
         let (cx, cy, cs) = button_rect(width, Button::Close);
+        assert!(nx + ns <= mx, "minimise overlaps maximise");
         assert!(mx + ms <= cx, "maximise overlaps close");
         assert!(cx + cs <= width);
         assert!(my >= 0 && my + ms <= TITLEBAR_HEIGHT);
@@ -290,7 +301,7 @@ mod tests {
     #[test]
     fn hit_testing_finds_each_button() {
         let width = 500;
-        for b in [Button::Maximize, Button::Close] {
+        for b in BUTTONS {
             let (x, y, s) = button_rect(width, b);
             let centre = Point::from((x as f64 + s as f64 / 2.0, y as f64 + s as f64 / 2.0));
             assert_eq!(button_at(width, centre), Some(b));

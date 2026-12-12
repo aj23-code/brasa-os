@@ -10,3 +10,6 @@ kindling = { path = "../kindling" }
 iced.workspace = true
 iced_layershell.workspace = true
 chrono.workspace = true
+# The compositor's window list, for the dock (same versions iced_layershell uses).
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

@@ -6,6 +6,7 @@
 //!   Super+Tab              next window
 //!   Super+Up / Super+Down  maximise / restore
 //!   Super+F                full screen on/off
+//!   Super+M                minimise (the dock brings it back)
 //!   Super+drag             move a window from anywhere in it; Super+right-drag resizes
 //!   Ctrl+Alt+F1..F12       switch to another console (on a real session)
 //!   Ctrl+Alt+Backspace     quit the compositor (ends the session)
@@ -66,6 +67,7 @@ enum Action {
     Maximize,
     Restore,
     Fullscreen,
+    Minimize,
     Quit,
     Vt(i32),
 }
@@ -161,6 +163,7 @@ impl Brasa {
         match action {
             Action::Terminal => crate::spawn(std::slice::from_ref(&self.config.terminal), &self.socket_name),
             Action::Close => shell::close_focused(self),
+            Action::Minimize => shell::minimize_focused(self),
             Action::Cycle => shell::cycle_windows(self),
             Action::Maximize | Action::Restore => {
                 if let Some(w) = self.focused_window() {
@@ -460,6 +463,7 @@ impl Brasa {
                 if still {
                     match b {
                         Button::Close => window.toplevel().unwrap().send_close(),
+                        Button::Minimize => shell::minimize(self, &window),
                         Button::Maximize => {
                             let on = !shell::is_maximized(&window);
                             shell::set_maximized(self, &window, on);
@@ -557,6 +561,7 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
         keysyms::KEY_Up => Some(Action::Maximize),
         keysyms::KEY_Down => Some(Action::Restore),
         keysyms::KEY_f | keysyms::KEY_F => Some(Action::Fullscreen),
+        keysyms::KEY_m | keysyms::KEY_M => Some(Action::Minimize),
         _ => None,
     }
 }
@@ -594,6 +599,7 @@ mod tests {
     fn desktop_shortcuts() {
         assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_Return, None, false), Some(Action::Terminal));
         assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_q, None, false), Some(Action::Close));
+        assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_m, None, false), Some(Action::Minimize));
         assert_eq!(shortcut(&mods(false, false, true), keysyms::KEY_F4, None, false), Some(Action::Close));
         assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_q, None, false), None);
     }

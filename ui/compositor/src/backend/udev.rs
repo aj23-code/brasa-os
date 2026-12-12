@@ -61,6 +61,8 @@ struct Gpu {
     node: DrmNode,
     /// Every frame drawn in full (see add_gpu).
     full_redraw: bool,
+    /// Drawing on the CPU: no blur.
+    software: bool,
     /// No cursor or overlay planes, no direct scanout: everything composed into one buffer.
     no_planes: bool,
     renderer: GlesRenderer,
@@ -257,7 +259,7 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
     // out damage tracking when something looks stale.
     let full_redraw = software || std::env::var_os("BRASA_FULL_REDRAW").is_some();
     let no_planes = software || std::env::var_os("BRASA_NO_PLANES").is_some();
-    data.gpu = Some(Gpu { node, full_redraw, no_planes, renderer, manager, outputs: HashMap::new(), _token: token });
+    data.gpu = Some(Gpu { node, full_redraw, no_planes, software, renderer, manager, outputs: HashMap::new(), _token: token });
     scan_connectors(state);
     Ok(())
 }
@@ -426,11 +428,12 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
-    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true };
+    let blur = (!gpu.software && std::env::var_os("BRASA_NO_BLUR").is_none()).then_some(blur_cache);
+    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     let clear = render::clear_color(theme);
     if gpu.full_redraw {

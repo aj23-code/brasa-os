@@ -7,9 +7,11 @@
 //! command line and input.rs for the shortcuts.
 
 mod backend;
+mod blur;
 mod config;
 mod cursor;
 mod decor;
+mod foreign_toplevel;
 mod grabs;
 mod input;
 mod render;
@@ -85,6 +87,7 @@ fn main() {
         .run(None, &mut state, |state| {
             state.space.refresh();
             state.popups.cleanup();
+            crate::foreign_toplevel::sync(state);
             let _ = state.display_handle.flush_clients();
         })
         .expect("event loop failed");

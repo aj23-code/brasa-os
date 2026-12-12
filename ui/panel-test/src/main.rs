@@ -52,6 +52,7 @@ const BAR_OPEN_HEIGHT: f32 = 340.0;
 
 mod apps;
 mod hardware;
+mod toplevels;
 
 use apps::App;
 
@@ -60,8 +61,12 @@ struct Panel {
     mode: Mode,
     size_mode: SizeMode,
     now: DateTime<Local>,
+    /// The pinned apps; `apps` adds the unpinned ones that have windows.
+    pinned: Vec<App>,
     apps: Vec<App>,
     running: Vec<bool>,
+    /// The compositor's window list, when it has one (Brasa's does).
+    toplevels: Option<std::sync::Arc<toplevels::Toplevels>>,
     hovered: Option<usize>,
     dropdown: Option<Dropdown>,
     wifi: bool,
@@ -125,8 +130,7 @@ fn main() -> Result<(), iced_layershell::Error> {
         .unwrap_or(12);
 
     let dock_apps = apps::dock_apps();
-    let n = dock_apps.len().max(1) as f32;
-    let dock_width = n * kindling::dock_icon::HOVER + (n - 1.0) * space::XS + 2.0 * space::MD + 2.0 + 2.0 * space::XL;
+    let dock_width = dock_width(dock_apps.len());
 
     let layer_settings = match part {
         Part::Bar => LayerShellSettings {
@@ -179,13 +183,16 @@ fn main() -> Result<(), iced_layershell::Error> {
     application(
         move || {
             let running = apps::running(&dock_apps);
+            let toplevels = if part == Part::Dock { toplevels::Toplevels::connect().map(std::sync::Arc::new) } else { None };
             Panel {
                 part,
                 mode,
                 size_mode,
                 now: Local::now(),
+                pinned: dock_apps.clone(),
                 apps: dock_apps.clone(),
                 running,
+                toplevels,
                 hovered: None,
                 dropdown: None,
                 wifi: true,
@@ -208,13 +215,25 @@ fn main() -> Result<(), iced_layershell::Error> {
         text_color: state.mode.palette().text.primary,
     })
     .scale_factor(move |_state: &Panel| scale)
-    .subscription(|_state: &Panel| iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick))
+    // The dock checks the window list often so its dots follow quickly.
+    .subscription(|state: &Panel| {
+        let every = if state.part == Part::Dock && state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
+        iced::time::every(every).map(|_| Message::Tick)
+    })
     .settings(settings)
     .run()
 }
 
+/// Width of the dock surface for a number of apps (desk px).
+fn dock_width(n: usize) -> f32 {
+    let n = n.max(1) as f32;
+    n * kindling::dock_icon::HOVER + (n - 1.0) * space::XS + 2.0 * space::MD + 2.0 + 2.0 * space::XL
+}
+
+/// Layer-shell namespace: `kindling-*` asks Brasa's compositor for the glass blur.
 fn namespace() -> String {
-    String::from("brasa-kindling-panel-test")
+    let part = std::env::args().nth(1).unwrap_or_default();
+    format!("kindling-{part}")
 }
 
 fn update(panel: &mut Panel, message: Message) -> Task<Message> {
@@ -244,11 +263,29 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 }
             }
             if panel.part == Part::Dock {
-                panel.running = apps::running(&panel.apps);
+                match &panel.toplevels {
+                    Some(t) => {
+                        let (apps, running) = apps::with_windows(&panel.pinned, &t.list());
+                        let resize = apps.len() != panel.apps.len();
+                        panel.apps = apps;
+                        panel.running = running;
+                        if resize {
+                            let scale = panel.size_mode.scale();
+                            let w = (dock_width(panel.apps.len()) * scale).round() as u32;
+                            return Task::done(Message::SizeChange((w, (100.0 * scale).round() as u32)));
+                        }
+                    }
+                    None => panel.running = apps::running(&panel.apps),
+                }
             }
         }
         Message::Launch(i) => {
             if let Some(app) = panel.apps.get(i) {
+                // A running app comes to the front (or back from minimised);
+                // otherwise it starts.
+                if panel.toplevels.as_ref().is_some_and(|t| t.activate(|id| app.matches(id))) {
+                    return Task::none();
+                }
                 if let Some((cmd, args)) = app.exec.split_first() {
                     if let Err(e) = Command::new(cmd).args(args).spawn() {
                         eprintln!("kindling: could not start {cmd}: {e}");

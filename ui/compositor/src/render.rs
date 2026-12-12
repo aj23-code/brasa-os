@@ -23,10 +23,10 @@ use smithay::{
             Frame,
         },
     },
-    desktop::{layer_map_for_output, PopupManager, Space, Window},
+    desktop::{layer_map_for_output, LayerSurface, PopupManager, Space, Window},
     input::pointer::CursorImageStatus,
     output::Output,
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     render_elements,
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{compositor::with_states, shell::wlr_layer::Layer},
@@ -47,6 +47,7 @@ render_elements! {
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Shader=PixelShaderElement,
     Solid=SolidColorRenderElement,
+    Blur=crate::blur::BlurElement,
 }
 
 /// A full-screen element in the base colour with a new identity each time, so
@@ -415,6 +416,9 @@ pub struct Scene<'a> {
     pub dnd_icon: Option<&'a WlSurface>,
     pub time: std::time::Duration,
     pub show_cursor: bool,
+    /// Blur behind glass panels, per output name; None to draw without blur
+    /// (software GPUs).
+    pub blur: Option<&'a mut HashMap<String, crate::blur::OutputBlur>>,
 }
 
 pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, output: &Output) -> Vec<OutputElement> {
@@ -477,14 +481,13 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
         out
     };
 
-    elements.extend(layer_elements(renderer, Layer::Overlay));
+    // Panels on top (overlay, then top unless a full-screen window covers them)
+    // are added last, once what is below them is known, so glass panels can blur it.
+    let upper = std::mem::take(&mut elements);
 
     // Windows, top first. A full-screen window on top hides the panels.
     let windows: Vec<&Window> = scene.space.elements_for_output(output).collect();
     let fullscreen_on_top = windows.last().map(|w| shell::is_fullscreen(w)).unwrap_or(false);
-    if !fullscreen_on_top {
-        elements.extend(layer_elements(renderer, Layer::Top));
-    }
     let focused_window = windows.last().cloned();
     for window in windows.iter().rev() {
         let Some(loc) = scene.space.element_location(window) else { continue };
@@ -557,7 +560,6 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
 
     elements.extend(layer_elements(renderer, Layer::Bottom));
     elements.extend(layer_elements(renderer, Layer::Background));
-    drop(map);
 
     // Wallpaper, scaled to cover the screen.
     let screen = output_size;
@@ -569,7 +571,51 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
         }
     }
 
-    elements
+    // Now the panels, with blur under the glass ones.
+    let lower = elements;
+    let mut out = upper;
+    let layers: &[Layer] = if fullscreen_on_top { &[Layer::Overlay] } else { &[Layer::Overlay, Layer::Top] };
+    let mode = scene.theme.mode;
+    let glass: Vec<(LayerSurface, crate::blur::Glass)> = layers
+        .iter()
+        .flat_map(|l| map.layers_on(*l))
+        .filter_map(|s| crate::blur::glass_for_namespace(s.namespace(), mode).map(|g| (s.clone(), g)))
+        .collect();
+    let mut blurred = None;
+    if let (false, Some(cache)) = (glass.is_empty(), scene.blur.as_deref_mut()) {
+        if let Some(shaders) = crate::blur::BlurShaders::get(renderer) {
+            let radius = glass.iter().map(|(_, g)| g.radius).fold(0.0, f32::max) * scale.x as f32;
+            let ob = cache.entry(output.name()).or_default();
+            match ob.blur(renderer, &shaders, output_size, scale, &lower, scene.theme.background, radius) {
+                Ok(tex) => blurred = Some((tex, shaders)),
+                Err(err) => tracing::warn!("blur failed: {err}"),
+            }
+            ob.retain(&glass.iter().map(|(s, _)| s.wl_surface().id()).collect::<Vec<_>>());
+        }
+    }
+    for layer in layers {
+        for surface in map.layers_on(*layer).rev() {
+            let Some(geo) = map.layer_geometry(surface) else { continue };
+            let loc = geo.loc.to_physical_precise_round(scale);
+            let surface_elements =
+                AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(surface, renderer, loc, scale, 1.0);
+            let root = Id::from_wayland_resource(surface.wl_surface());
+            let blur_under = match (&blurred, glass.iter().find(|(s, _)| s == surface), scene.blur.as_deref_mut()) {
+                (Some((tex, shaders)), Some((_, g)), Some(cache)) => surface_elements
+                    .iter()
+                    .find(|e| *e.id() == root)
+                    .map(|e| cache.entry(output.name()).or_default().element(tex, shaders, e, surface.wl_surface().id(), scale, *g)),
+                _ => None,
+            };
+            out.extend(surface_elements.into_iter().map(OutputElement::Surface));
+            if let Some(b) = blur_under {
+                out.push(OutputElement::Blur(b));
+            }
+        }
+    }
+    drop(map);
+    out.extend(lower);
+    out
 }
 
 fn ssd_or_plain(ssd: bool, plain: bool) -> bool {

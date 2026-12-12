@@ -8,13 +8,16 @@ use iced::{border, Background, Element, Length};
 use kindling::icons::Weight;
 use kindling::{icon, Icon, Mode};
 
-/// Pinned apps, by desktop-file id. Missing ones are skipped. (Brasa's launcher
-/// joins the dock later; for now this is a plain Linux desktop.)
-const PINNED: [&str; 4] = [
-    "org.kde.dolphin.desktop",
-    "org.kde.konsole.desktop",
-    "org.kde.discover.desktop",
-    "systemsettings.desktop",
+/// Pinned apps, by desktop-file id: the first installed one of each group
+/// (Plasma's apps, or what the Brasa session has). Groups with nothing installed
+/// are skipped. (Brasa's launcher joins the dock later; for now this is a plain
+/// Linux desktop.)
+const PINNED: [&[&str]; 5] = [
+    &["org.kde.dolphin.desktop", "com.system76.CosmicFiles.desktop", "org.gnome.Nautilus.desktop"],
+    &["org.kde.konsole.desktop", "com.system76.CosmicTerm.desktop", "foot.desktop"],
+    &["firefox.desktop"],
+    &["org.kde.discover.desktop"],
+    &["systemsettings.desktop"],
 ];
 
 #[derive(Clone, Debug)]
@@ -28,6 +31,9 @@ pub enum AppIcon {
 pub struct App {
     pub exec: Vec<String>,
     pub icon: AppIcon,
+    /// Names a window of this app may report as its app id: the desktop-file
+    /// id, its StartupWMClass and the program name.
+    pub ids: Vec<String>,
 }
 
 impl App {
@@ -52,6 +58,11 @@ impl App {
         }
     }
 
+    /// Whether a window's app id belongs to this app.
+    pub fn matches(&self, app_id: &str) -> bool {
+        !app_id.is_empty() && self.ids.iter().any(|id| id.eq_ignore_ascii_case(app_id))
+    }
+
     fn process_name(&self) -> Option<String> {
         let cmd = self.exec.first()?;
         let base = Path::new(cmd).file_name()?.to_string_lossy().to_string();
@@ -74,12 +85,18 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn read_desktop(id: &str) -> Option<(Vec<String>, String)> {
+struct Desktop {
+    exec: Vec<String>,
+    icon: String,
+    wm_class: Option<String>,
+}
+
+fn read_desktop(id: &str) -> Option<Desktop> {
     let text = data_dirs()
         .iter()
         .find_map(|d| std::fs::read_to_string(d.join("applications").join(id)).ok())?;
     let mut in_entry = false;
-    let (mut exec, mut icon) = (None, None);
+    let (mut exec, mut icon, mut wm_class) = (None, None, None);
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -98,9 +115,29 @@ fn read_desktop(id: &str) -> Option<(Vec<String>, String)> {
             });
         } else if let Some(v) = line.strip_prefix("Icon=") {
             icon.get_or_insert_with(|| v.to_string());
+        } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
+            wm_class.get_or_insert_with(|| v.to_string());
         }
     }
-    Some((exec?, icon.unwrap_or_default()))
+    Some(Desktop { exec: exec?, icon: icon.unwrap_or_default(), wm_class })
+}
+
+fn app_from_desktop(id: &str) -> Option<App> {
+    let d = read_desktop(id)?;
+    let mut ids = vec![id.trim_end_matches(".desktop").to_string()];
+    ids.extend(d.wm_class);
+    if let Some(program) = d.exec.first().and_then(|c| Path::new(c).file_name()).map(|n| n.to_string_lossy().to_string()) {
+        ids.push(program);
+    }
+    Some(App { exec: d.exec, icon: find_icon(&d.icon), ids })
+}
+
+/// The dock entry for a window whose app isn't pinned: from its desktop file
+/// when one has the window's app id as its name, else a plain placeholder icon.
+pub fn app_for_window(app_id: &str) -> App {
+    app_from_desktop(&format!("{app_id}.desktop"))
+        .or_else(|| app_from_desktop(&format!("{}.desktop", app_id.to_lowercase())))
+        .unwrap_or_else(|| App { exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
 }
 
 fn find_icon(name: &str) -> AppIcon {
@@ -108,7 +145,7 @@ fn find_icon(name: &str) -> AppIcon {
     if as_path.is_absolute() && as_path.exists() {
         return classify(as_path.to_path_buf());
     }
-    const THEMES: [&str; 3] = ["breeze", "breeze-dark", "hicolor"];
+    const THEMES: [&str; 4] = ["breeze", "breeze-dark", "Adwaita", "hicolor"];
     const SUBDIRS: [&str; 7] = ["apps/48", "scalable/apps", "apps/64", "48x48/apps", "64x64/apps", "128x128/apps", "256x256/apps"];
     for dir in data_dirs() {
         for theme in THEMES {
@@ -137,15 +174,22 @@ fn classify(path: PathBuf) -> AppIcon {
     }
 }
 
-/// The dock's apps: each pinned app that is installed.
+/// The dock's pinned apps: the first installed one of each group.
 pub fn dock_apps() -> Vec<App> {
-    let mut apps = Vec::new();
-    for id in PINNED {
-        if let Some((exec, icon_name)) = read_desktop(id) {
-            apps.push(App { exec, icon: find_icon(&icon_name) });
+    PINNED.iter().filter_map(|group| group.iter().find_map(|id| app_from_desktop(id))).collect()
+}
+
+/// Pinned apps, then one entry for each other app with a window open, and
+/// which of them are running.
+pub fn with_windows(pinned: &[App], windows: &[crate::toplevels::Toplevel]) -> (Vec<App>, Vec<bool>) {
+    let mut apps: Vec<App> = pinned.to_vec();
+    for w in windows {
+        if !w.app_id.is_empty() && !apps.iter().any(|a| a.matches(&w.app_id)) {
+            apps.push(app_for_window(&w.app_id));
         }
     }
-    apps
+    let running = apps.iter().map(|a| windows.iter().any(|w| a.matches(&w.app_id))).collect();
+    (apps, running)
 }
 
 /// Which apps have a running process, by command name.

@@ -9,7 +9,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
 
 | Area | Plasma piece | What Brasa needs | State (2026-12-09) |
 |---|---|---|---|
-| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | First version (2026-12-09, `ui/compositor`): desktop and kiosk modes, layer-shell, Kindling title bars, shadows, rounded corners, wallpaper, XWayland through xwayland-satellite; runs the test VM's session (`hosts/desktop-brasa`). Missing: blur, session lock, screen capture, output configuration, multi-GPU, fractional output scale, VRR/HDR. Not yet run on real hardware |
+| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | First version (2026-12-09, `ui/compositor`): desktop and kiosk modes, layer-shell, Kindling title bars, shadows, rounded corners, wallpaper, XWayland through xwayland-satellite; runs the test VM's session (`hosts/desktop-brasa`). Blur behind glass panels and the window list for the dock (minimise, running dots) added 2026-12-11. Missing: session lock, screen capture, output configuration, multi-GPU, fractional output scale, VRR/HDR. Not yet run on real hardware |
 | Shell | Plasma panel | Menu bar with app menus, dock, wallpaper layer, launcher/app grid, window switcher, workspaces, volume/brightness OSD, shortcuts | Bar, dock and status menus exist as a test (`ui/panel-test`, `ui/kindling/src/shell.rs`) with placeholder data |
 | Status menus | Plasma applets | Live data: NetworkManager, BlueZ, PipeWire/WirePlumber (sound), UPower (battery), MPRIS (media), a notification daemon (`org.freedesktop.Notifications`) | Menus drawn; only the wired link state and hardware detection (`hardware.rs`) are real |
 | Login and session | SDDM, KWallet, polkit agent | Login screen (greetd + a Kindling greeter), lock screen, secrets keyring, polkit agent, XDG portals (file chooser, screen share), session start via systemd user units | Not started |
@@ -27,9 +27,9 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    **Status 2026-12-09:** met in the VM (`BRASA_VM_HOST=desktop-brasa ./vm.sh start`):
    foot, Firefox, the Kindling gallery, bar and dock run, with the VM-only caveat that
    panels use iced's CPU renderer there (see README). Next for the compositor: run it on
-   the real PC (Blaze), background blur for glass panels, foreign-toplevel for the dock
-   (running windows, minimise), session lock, screen capture (portal), output settings,
-   then kiosk mode for the installer instead of cage.
+   the real PC (Blaze), session lock, screen capture (portal), output settings, then
+   kiosk mode for the installer instead of cage. (Blur and the dock's window list landed
+   2026-12-11.)
 2. **Status menus on real services**, in parallel with 1. They are layer-shell clients,
    so they run and can be tested on Plasma in the VM now. Includes the notification
    daemon. Keep icons hardware-aware (Bluetooth, Wi-Fi, wired only when the hardware

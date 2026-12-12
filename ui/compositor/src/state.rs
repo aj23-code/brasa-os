@@ -89,6 +89,9 @@ pub struct Brasa {
     /// Toplevels that have not drawn their first frame yet. They are placed (and
     /// shown) once their size is known, so they open centred instead of jumping.
     pub unmapped: Vec<Window>,
+    /// Minimised windows: out of the space (not drawn, no input) until restored.
+    pub minimized: Vec<Window>,
+    pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevelState,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -124,6 +127,8 @@ pub struct Brasa {
     pub painter: crate::decor::Painter,
     pub cursors: crate::cursor::Cursors,
     pub wallpaper: crate::render::Wallpaper,
+    /// Blur textures behind glass panels, per output.
+    pub blur_cache: std::collections::HashMap<String, crate::blur::OutputBlur>,
 }
 
 impl Brasa {
@@ -183,6 +188,7 @@ impl Brasa {
             seat.add_keyboard(XkbConfig::default(), 400, 30).expect("no keyboard");
         }
 
+        let foreign_toplevels = crate::foreign_toplevel::ForeignToplevelState::new(&dh);
         let theme = Theme::from_env();
         let wallpaper = crate::render::Wallpaper::new(config.wallpaper.clone(), theme.mode == kindling::Mode::Dark);
         Brasa {
@@ -197,6 +203,8 @@ impl Brasa {
             space: Space::default(),
             popups: PopupManager::default(),
             unmapped: Vec::new(),
+            minimized: Vec::new(),
+            foreign_toplevels,
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,
@@ -226,6 +234,7 @@ impl Brasa {
             painter: crate::decor::Painter::new(),
             cursors: crate::cursor::Cursors::load(),
             wallpaper,
+            blur_cache: Default::default(),
         }
     }
 
@@ -233,6 +242,7 @@ impl Brasa {
         self.space
             .elements()
             .chain(self.unmapped.iter())
+            .chain(self.minimized.iter())
             .find(|w| w.toplevel().map(|t| t.wl_surface() == surface).unwrap_or(false))
             .cloned()
     }
@@ -531,8 +541,10 @@ impl XdgShellHandler for Brasa {
         }
     }
 
-    fn minimize_request(&mut self, _surface: ToplevelSurface) {
-        // No minimise yet: the dock can't bring windows back until it knows about them.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            crate::shell::minimize(self, &window);
+        }
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
