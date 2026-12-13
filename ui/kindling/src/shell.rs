@@ -113,6 +113,7 @@ pub fn status_label<'a, M: 'a>(look: Look, words: impl iced::widget::text::IntoF
 
 /// A choice in a status menu: an icon, a name, optional detail on the right,
 /// and a tick when it is the one in use (the network, the output device).
+/// Hovered, it lights up in ember with white text and icons, like a menu row.
 pub fn status_choice<'a, M: Clone + 'a>(
     look: Look,
     glyph: Icon,
@@ -120,37 +121,50 @@ pub fn status_choice<'a, M: Clone + 'a>(
     detail: Option<impl iced::widget::text::IntoFragment<'a>>,
     chosen: bool,
     on_press: M,
-) -> Button<'a, M> {
+) -> Element<'a, M> {
     let mode = look.theme;
     let p = mode.palette();
-    let mut line = row![
-        icon(glyph, Weight::Regular, icons::size::SM, p.text.primary),
-        styled(label, type_scale::BODY),
-        Space::new().width(Length::Fill),
-    ]
-    .spacing(space::SM)
-    .align_y(Alignment::Center);
-    if let Some(d) = detail {
-        line = line.push(styled(d, type_scale::FOOTNOTE).color(p.text.on_glass));
-    }
-    if chosen {
-        line = line.push(icon(Icon::Check, Weight::Bold, 14.0, p.text.primary));
-    }
-    btn::Button::new(container(line).center_y(Length::Fill))
+    let label = label.into_fragment();
+    let detail = detail.map(|d| d.into_fragment());
+    let line = |fg: Color, detail_fg: Color| {
+        let mut line = row![
+            icon(glyph, Weight::Regular, icons::size::SM, fg),
+            styled(label.clone(), type_scale::BODY).color(fg),
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+        if let Some(d) = &detail {
+            line = line.push(styled(d.clone(), type_scale::FOOTNOTE).color(detail_fg));
+        }
+        if chosen {
+            line = line.push(icon(Icon::Check, Weight::Bold, 14.0, fg));
+        }
+        container(line).center_y(Length::Fill)
+    };
+    let corner = radius::concentric(radius::LG, space::SM);
+    let base = btn::Button::new(line(p.text.primary, p.text.on_glass))
         .width(Length::Fill)
         .height(look.control())
         .padding([0.0, space::SM])
         .on_press(on_press)
-        .style(move |_theme, status| {
-            let p = mode.palette();
-            let hovered = matches!(status, btn::Status::Hovered | btn::Status::Pressed);
-            btn::Style {
-                background: Some(Background::Color(if hovered { p.control_hover } else { Color::TRANSPARENT })),
-                text_color: p.text.primary,
-                border: border::rounded(radius::concentric(radius::LG, space::SM)),
-                ..btn::Style::default()
-            }
-        })
+        .style(move |_theme, _status| btn::Style {
+            background: Some(Background::Color(Color::TRANSPARENT)),
+            text_color: mode.palette().text.primary,
+            border: border::rounded(corner),
+            ..btn::Style::default()
+        });
+    // Drawn over the row while the pointer is on it; clicks go through to it.
+    let lit = container(line(p.accent.on_fill, p.accent.on_fill))
+        .width(Length::Fill)
+        .height(look.control())
+        .padding([0.0, space::SM])
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(mode.palette().accent.fill)),
+            border: border::rounded(corner),
+            ..container::Style::default()
+        });
+    iced::widget::hover(base, lit)
 }
 
 /// Width of a notification popup, in desk px.
