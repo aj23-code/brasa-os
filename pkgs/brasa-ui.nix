@@ -4,6 +4,7 @@
 #   kindling-gallery      every Kindling component, dark and light (test VM only)
 #   brasa-compositor      Brasa's Wayland compositor (the Brasa session, modules/desktop/brasa-session.nix)
 #   brasa-status          what the status menus see (network, Bluetooth, sound, battery, media), and their actions
+#   brasa-portal          Brasa's xdg-desktop-portal backend (Settings: Kindling's mode, accent, title-bar buttons)
 {
   lib,
   rustPlatform,
@@ -59,6 +60,21 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [ pkg-config makeWrapper ];
   # The compositor links the session, input and display libraries directly.
   buildInputs = [ wayland libxkbcommon udev libinput seatd libgbm libdrm ];
+
+  # Register brasa-portal with xdg-desktop-portal, started over D-Bus.
+  postInstall = ''
+    mkdir -p $out/share/xdg-desktop-portal/portals $out/share/dbus-1/services
+    cat > $out/share/xdg-desktop-portal/portals/brasa.portal <<EOF
+    [portal]
+    DBusName=org.freedesktop.impl.portal.desktop.brasa
+    Interfaces=org.freedesktop.impl.portal.Settings
+    EOF
+    cat > $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.brasa.service <<EOF
+    [D-BUS Service]
+    Name=org.freedesktop.impl.portal.desktop.brasa
+    Exec=$out/bin/brasa-portal
+    EOF
+  '';
 
   # wayland, xkbcommon and the GPU libraries are loaded at runtime (dlopen). The
   # installer also gets the disk tools it calls.

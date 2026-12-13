@@ -8,7 +8,11 @@
 let
   cfg = config.brasa;
   greeter = pkgs.tuigreet or pkgs.greetd.tuigreet;
-  startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") cfg.compositor.startup;
+  # First, once the compositor has exported its environment to systemd and
+  # D-Bus: start the session target, which brings up graphical-session.target
+  # and so the user services that need a display (the portals).
+  startup = [ "systemctl --user start brasa-session.target" ] ++ cfg.compositor.startup;
+  startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") startup;
   session = pkgs.writeShellScriptBin "brasa-session" ''
     export XDG_SESSION_TYPE=wayland
     export XDG_CURRENT_DESKTOP=Brasa
@@ -24,10 +28,17 @@ let
     if ! ls /dev/dri/renderD* >/dev/null 2>&1; then
       export ICED_BACKEND=''${ICED_BACKEND:-tiny-skia}
     fi
+    # GTK 3 apps (Firefox) ask the portals, and so Brasa's settings portal,
+    # instead of GNOME's settings store: title-bar buttons, dark or light.
+    export GTK_USE_PORTAL=1
     # Wayland for apps that still default to X11.
     export MOZ_ENABLE_WAYLAND=1 NIXOS_OZONE_WL=1 QT_QPA_PLATFORM="wayland;xcb" SDL_VIDEODRIVER="wayland,x11"
     # Logs go to the journal (journalctl -t brasa-compositor).
-    exec ${pkgs.systemd}/bin/systemd-cat -t brasa-compositor brasa-compositor --tty --desktop ${startArgs}
+    ${pkgs.systemd}/bin/systemd-cat -t brasa-compositor brasa-compositor --tty --desktop ${startArgs}
+    status=$?
+    # The display is gone: stop the services that needed it.
+    systemctl --user stop brasa-session.target
+    exit $status
   '';
 in
 {
@@ -82,13 +93,42 @@ in
     services.power-profiles-daemon.enable = lib.mkDefault true;
     hardware.bluetooth.enable = lib.mkDefault true;
 
+    # The session's systemd user target: active while the compositor runs, and
+    # with it graphical-session.target (portals and other display services
+    # wait for that).
+    systemd.user.targets.brasa-session = {
+      description = "Brasa session";
+      bindsTo = [ "graphical-session.target" ];
+      wants = [ "graphical-session-pre.target" ];
+      after = [ "graphical-session-pre.target" ];
+    };
+
     security.polkit.enable = true;
     services.dbus.enable = true;
-    # Apps that ask the desktop for files or screen sharing.
+    # Apps that draw their own title bars (Firefox, GTK and GNOME apps) show
+    # minimise, maximise and close, like Brasa's own title bars. They ask
+    # Brasa's settings portal (brasa-portal, below), which also tells them
+    # dark or light and the accent colour from Kindling; GTK's own settings.ini
+    # is the fallback for apps that don't ask the portal.
+    environment.etc."xdg/gtk-3.0/settings.ini".text = ''
+      [Settings]
+      gtk-decoration-layout=appmenu:minimize,maximize,close
+    '';
+    environment.etc."xdg/gtk-4.0/settings.ini".text = ''
+      [Settings]
+      gtk-decoration-layout=appmenu:minimize,maximize,close
+    '';
+    # Apps ask the desktop for settings, files and screen sharing through
+    # portals. Settings come from Brasa's own portal (Kindling); files and screen
+    # sharing from GTK's until Brasa has its own.
     xdg.portal = {
       enable = true;
-      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk brasaPkgs.brasa-ui ];
       config.common.default = [ "gtk" ];
+      config.brasa = {
+        default = [ "gtk" ];
+        "org.freedesktop.impl.portal.Settings" = [ "brasa" ];
+      };
     };
   };
 }

@@ -430,7 +430,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             panel.now = Local::now();
             if panel.part == Part::Bar {
                 if let Some(t) = &panel.toplevels {
-                    panel.app_name = match t.list().into_iter().find(|w| w.activated) {
+                    panel.app_name = match t.list().into_iter().find(|w| w.activated && !w.minimized) {
                         Some(w) => {
                             let key = if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() };
                             panel.app_names.entry(key).or_insert_with(|| apps::app_name(&w.app_id, &w.title)).clone()
@@ -1102,7 +1102,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 };
                 let label = if many { format!("Wired ({})", w.interface) } else { "Wired connection".to_string() };
                 let glyph = if w.link == Link::Up { Icon::Wired } else { Icon::WiredOff };
-                items.push(status_choice(look, glyph, label, Some(detail), w.link == Link::Up, Message::Wired(i)).into());
+                items.push(status_choice(look, glyph, label, Some(detail), w.link == Link::Up, Message::Wired(i)));
             }
             items.push(k::menu_separator(look));
             items.push(settings_item("Network settings", NETWORK_SETTINGS));
@@ -1152,7 +1152,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                     } else {
                         None
                     };
-                    items.push(status_choice(look, wifi_glyph(network.strength), network.ssid.as_str(), detail, network.active, Message::Network(r, n)).into());
+                    items.push(status_choice(look, wifi_glyph(network.strength), network.ssid.as_str(), detail, network.active, Message::Network(r, n)));
                 }
             } else {
                 items.push(status_label(look, "No Wi-Fi card"));
@@ -1171,7 +1171,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 items.push(iced::widget::mouse_area(iced::widget::container(slider).padding([0.0, space::SM])).on_release(Message::VolumeRelease).into());
                 items.push(status_label(look, "Output"));
                 for o in &s.outputs {
-                    items.push(status_choice(look, Icon::SpeakerHigh, o.name.as_str(), None::<&str>, o.default, Message::Output(o.id)).into());
+                    items.push(status_choice(look, Icon::SpeakerHigh, o.name.as_str(), None::<&str>, o.default, Message::Output(o.id)));
                 }
             }
             if !s.inputs.is_empty() {
@@ -1180,7 +1180,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 let slider = k::control_slider(look, Icon::Microphone, mic, Message::InputVolume);
                 items.push(iced::widget::mouse_area(iced::widget::container(slider).padding([0.0, space::SM])).on_release(Message::InputVolumeRelease).into());
                 for i in &s.inputs {
-                    items.push(status_choice(look, Icon::Microphone, i.name.as_str(), None::<&str>, i.default, Message::Output(i.id)).into());
+                    items.push(status_choice(look, Icon::Microphone, i.name.as_str(), None::<&str>, i.default, Message::Output(i.id)));
                 }
             }
             if let Some(p) = &panel.media.player {
@@ -1189,7 +1189,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 items.push(status_label(look, format!("Playing in {}", p.app)));
                 let title = if p.title.is_empty() { p.app.clone() } else { p.title.clone() };
                 let artist = (!p.artist.is_empty()).then(|| p.artist.clone());
-                items.push(status_choice(look, Icon::SpeakerHigh, title, artist, p.playing, Message::Media(Media::PlayPause)).into());
+                items.push(status_choice(look, Icon::SpeakerHigh, title, artist, p.playing, Message::Media(Media::PlayPause)));
                 let mut controls = row![].spacing(space::XS);
                 if p.can_previous {
                     controls = controls.push(k::button(look, kindling::ButtonKind::Ghost, "Previous", Message::Media(Media::Previous)));
@@ -1217,7 +1217,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                         "performance" => (Icon::Power, "Performance"),
                         _ => (Icon::BatteryHigh, "Balanced"),
                     };
-                    items.push(status_choice(look, glyph, name, None::<&str>, p == active, Message::Profile(p.clone())).into());
+                    items.push(status_choice(look, glyph, name, None::<&str>, p == active, Message::Profile(p.clone())));
                 }
             }
             items.push(k::menu_separator(look));
@@ -1259,7 +1259,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                         _ => None,
                     };
                     let glyph = if d.connected { Icon::BluetoothConnected } else { Icon::Bluetooth };
-                    items.push(status_choice(look, glyph, d.name.as_str(), detail, d.connected, Message::BluetoothDevice(i)).into());
+                    items.push(status_choice(look, glyph, d.name.as_str(), detail, d.connected, Message::BluetoothDevice(i)));
                 }
                 items.push(status_label(look, "Nearby"));
                 if bt.nearby.is_empty() {
@@ -1267,7 +1267,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 }
                 for (i, d) in bt.nearby.iter().enumerate() {
                     let detail = (panel.pairing.as_deref() == Some(d.path.as_str())).then_some("Pairing…");
-                    items.push(status_choice(look, Icon::Bluetooth, d.name.as_str(), detail, false, Message::Pair(i)).into());
+                    items.push(status_choice(look, Icon::Bluetooth, d.name.as_str(), detail, false, Message::Pair(i)));
                 }
                 if let Some(name) = &panel.pair_failed {
                     items.push(status_label(look, format!("Couldn't pair with {name}.")));

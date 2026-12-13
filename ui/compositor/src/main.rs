@@ -142,7 +142,7 @@ fn start_xwayland(socket: &OsStr) {
 /// Tell D-Bus and systemd where the display is, so apps started by them (portals,
 /// notifications, anything activated on demand) can reach it.
 fn export_environment() {
-    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS"];
+    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS", "KINDLING_MODE"];
     let present: Vec<&str> = vars.iter().copied().filter(|v| std::env::var_os(v).is_some()).collect();
     let ok = Command::new("dbus-update-activation-environment").arg("--systemd").args(&present).status();
     if ok.map(|s| !s.success()).unwrap_or(true) {

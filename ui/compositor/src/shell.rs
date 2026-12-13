@@ -353,6 +353,11 @@ pub fn focus_top_window(state: &mut Brasa) {
             if let Some(keyboard) = state.seat.get_keyboard() {
                 keyboard.set_focus(state, None, SERIAL_COUNTER.next_serial());
             }
+            // Smithay doesn't report a change to "no focus" (focus_changed is
+            // only called for a new surface), so clear the active window here:
+            // otherwise the last window minimised stays "active" and the bar
+            // keeps its name.
+            update_activation(state, None);
         }
     }
 }

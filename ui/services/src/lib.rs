@@ -11,6 +11,9 @@
 //! | Notifications | Brasa's own server (D-Bus, session bus) | `notifications` |
 //! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
 //!
+//! `portal` is the other way round: Brasa's settings portal backend, which
+//! tells apps Kindling's preferences (binary `brasa-portal`).
+//!
 //! [`watch`] gives one stream of [`Update`]s: each area sends its full state
 //! when it starts and again whenever it changes (D-Bus signals, with a slow
 //! timer as a fallback; sound is polled). Each area's actions are async
@@ -21,6 +24,7 @@ pub mod bluetooth;
 pub mod media;
 pub mod network;
 pub mod notifications;
+pub mod portal;
 pub mod power;
 pub mod sound;
 pub mod system;

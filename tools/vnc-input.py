@@ -9,6 +9,7 @@ Usage: tools/vnc-input.py ACTION...
   move X Y           move the pointer
   type TEXT          type text (ASCII)
   key NAME           press a key: Return, Escape, Tab, BackSpace, Up, Down, ...
+                     or a combination: Super+Return, Control+c
   sleep SEC          wait
 Example: tools/vnc-input.py click 20 14 sleep 1 type hello key Return
 Env: BRASA_VNC_PORT (default 5900)
@@ -92,7 +93,12 @@ def main(args):
                     key(s, ord(ch))
             i += 2
         elif a == "key":
-            key(s, KEYS[args[i + 1]])
+            *mods, last = args[i + 1].split("+")
+            for m in mods:
+                s.sendall(struct.pack(">BBxxI", 4, 1, KEYS[m]))
+            key(s, KEYS[last] if last in KEYS else ord(last))
+            for m in reversed(mods):
+                s.sendall(struct.pack(">BBxxI", 4, 0, KEYS[m]))
             i += 2
         elif a == "sleep":
             time.sleep(float(args[i + 1]))

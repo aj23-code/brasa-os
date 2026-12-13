@@ -1,6 +1,6 @@
 [package]
 name = "brasa-services"
-description = "Live system state for Brasa's shell: network, Bluetooth, sound, battery, media"
+description = "Live system state for Brasa's shell (network, Bluetooth, sound, battery, media, notifications, power) and its settings portal"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -14,3 +14,5 @@ futures = "0.3"
 tracing = "0.1"
 # Argument types for calls to the notification server (zbus uses serde).
 serde = "1"
+# Colours and modes for the settings portal (brasa-portal) come from Kindling's tokens.
+kindling = { path = "../kindling" }
