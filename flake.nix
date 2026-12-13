@@ -38,7 +38,7 @@
       # system libraries the compositor links (udev, libinput, libseat, GBM, DRM).
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = with pkgs; [ cargo rustc gcc pkg-config clippy ];
-        buildInputs = with pkgs; [ udev libinput seatd libgbm libdrm libxkbcommon wayland ];
+        buildInputs = with pkgs; [ udev libinput seatd libgbm libdrm libxkbcommon wayland linux-pam ];
       };
 
       packages.${system} = {

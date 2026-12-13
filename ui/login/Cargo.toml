@@ -1,0 +1,22 @@
+[package]
+name = "brasa-login"
+description = "Brasa's lock screen and login screen (Kindling): brasa-lock and brasa-greeter"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+kindling = { path = "../kindling" }
+iced.workspace = true
+chrono.workspace = true
+# The lock screen is a session-lock client (ext-session-lock-v1), from the
+# same project as iced_layershell, which the bar uses.
+iced_sessionlock = "0.17"
+# The login screen is a full-screen panel with the keyboard (layer shell).
+iced_layershell.workspace = true
+# greetd's IPC is length-prefixed JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# PAM (the lock screen checks the password itself) and allocations PAM frees.
+libc = "0.2"
+futures = "0.3"

@@ -1,17 +1,30 @@
 # The Brasa session: Brasa's own compositor (ui/compositor) instead of Plasma.
 #   brasa.session = "brasa"      use it (default "plasma", the interim desktop)
 #   brasa.compositor.startup     shell programs started with it (bar, dock, ...)
-# Being built: login is greetd with a text greeter until the Kindling greeter
-# exists, and there is no lock screen, settings app or portal setup yet (see
-# docs/replacing-plasma.md). Only the test VM uses it so far.
+# Login is greetd with Brasa's login screen (brasa-greeter, in the compositor's
+# kiosk mode); the lock screen is brasa-lock, started by brasa-lockd. Still to
+# come: the settings app (see docs/replacing-plasma.md). Only the test VM uses
+# it so far.
 { config, lib, pkgs, brasaPkgs, ... }:
 let
   cfg = config.brasa;
-  greeter = pkgs.tuigreet or pkgs.greetd.tuigreet;
+  # The login screen: Brasa's compositor in kiosk mode showing brasa-greeter,
+  # in the session's theme and wallpaper.
+  greeter = pkgs.writeShellScript "brasa-greeter-session" ''
+    export KINDLING_MODE=${cfg.compositor.theme}
+    export BRASA_WALLPAPER=/run/current-system/sw/share/wallpapers/Brasa
+    export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 XCURSOR_PATH=/run/current-system/sw/share/icons
+    export BRASA_XWAYLAND=0 BRASA_SESSION_CMD=brasa-session
+    if ! ls /dev/dri/renderD* >/dev/null 2>&1; then
+      export ICED_BACKEND=tiny-skia
+    fi
+    exec ${pkgs.systemd}/bin/systemd-cat -t brasa-greeter brasa-compositor --tty --kiosk --spawn brasa-greeter
+  '';
   # First, once the compositor has exported its environment to systemd and
   # D-Bus: start the session target, which brings up graphical-session.target
   # and so the user services that need a display (the portals).
-  startup = [ "systemctl --user start brasa-session.target" ] ++ cfg.compositor.startup;
+  # brasa-lockd starts the lock screen when the session should lock.
+  startup = [ "systemctl --user start brasa-session.target" "brasa-lockd" ] ++ cfg.compositor.startup;
   startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") startup;
   session = pkgs.writeShellScriptBin "brasa-session" ''
     export XDG_SESSION_TYPE=wayland
@@ -78,14 +91,16 @@ in
     # Plasma linked these for its picker; the compositor reads them from here.
     environment.pathsToLink = [ "/share/wallpapers" "/share/icons" ];
 
-    # Login: a text greeter on tty1 for now (the Kindling greeter comes later).
+    # Login: Brasa's login screen on greetd.
     services.greetd = {
       enable = true;
       settings.default_session = {
-        command = "${lib.getExe greeter} --time --remember --asterisks --cmd brasa-session";
+        command = "${greeter}";
         user = "greeter";
       };
     };
+    # The lock screen checks the password through PAM, under its own service.
+    security.pam.services.brasa-lock = { };
 
     # What the bar's status menus read: battery and power modes, Bluetooth.
     # (NetworkManager and PipeWire come from base.nix.)

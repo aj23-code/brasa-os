@@ -5,6 +5,8 @@
 #   brasa-compositor      Brasa's Wayland compositor (the Brasa session, modules/desktop/brasa-session.nix)
 #   brasa-status          what the status menus see (network, Bluetooth, sound, battery, media), and their actions
 #   brasa-portal          Brasa's xdg-desktop-portal backend (Settings: Kindling's mode, accent, title-bar buttons)
+#   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
+#   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
 {
   lib,
   rustPlatform,
@@ -27,6 +29,7 @@
   dosfstools,
   cryptsetup,
   wireplumber,
+  linux-pam,
 }:
 
 let
@@ -59,7 +62,8 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [ pkg-config makeWrapper ];
   # The compositor links the session, input and display libraries directly.
-  buildInputs = [ wayland libxkbcommon udev libinput seatd libgbm libdrm ];
+  # The lock screen checks passwords with PAM.
+  buildInputs = [ wayland libxkbcommon udev libinput seatd libgbm libdrm linux-pam ];
 
   # Register brasa-portal with xdg-desktop-portal, started over D-Bus.
   postInstall = ''
@@ -80,7 +84,7 @@ rustPlatform.buildRustPackage {
   # installer also gets the disk tools it calls.
   postFixup = ''
     # The compositor loads EGL at runtime and paints title bars in Inter.
-    for bin in kindling-panel-test kindling-gallery brasa-compositor; do
+    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     # The bar's sound menu talks to PipeWire through WirePlumber's wpctl.

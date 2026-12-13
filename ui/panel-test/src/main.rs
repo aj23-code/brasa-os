@@ -189,6 +189,8 @@ enum Message {
     Power(system::Power),
     PowerConfirmed,
     PowerCancel,
+    /// Lock the session (logind tells brasa-lockd to start the lock screen).
+    LockScreen,
     Allowed(system::Allowed),
     /// The clock menu's calendar: a month back (-1) or forward (+1).
     Month(i32),
@@ -704,6 +706,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             }
         }
         Message::PowerCancel => panel.confirm = None,
+        Message::LockScreen => return Task::batch([set_dropdown(panel, None), act(system::lock())]),
         Message::Allowed(a) => panel.allowed = Some(a),
         Message::Month(step) => panel.month += step,
         Message::InputVolume(v) => {
@@ -1037,8 +1040,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                         power("Restart…", allowed.restart, system::Power::Restart),
                         power("Shut down…", allowed.shut_down, system::Power::ShutDown),
                         k::menu_separator(look),
-                        // Brasa has no lock screen yet.
-                        k::menu_item_disabled(look, "Lock screen", None),
+                        k::menu_item(look, "Lock screen", Some("Super L"), false, false, Message::LockScreen).into(),
                         k::menu_item(look, "Log out…", None, false, false, Message::Power(system::Power::LogOut)).into(),
                     ],
                 )

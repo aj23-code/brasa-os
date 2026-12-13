@@ -137,6 +137,7 @@ pub fn new_toplevel(state: &mut Brasa, surface: ToplevelSurface) {
             s.bounds = Some(Size::from((area.size.w, (area.size.h - TITLEBAR_HEIGHT).max(1))));
         });
     }
+    tracing::debug!(kiosk = state.config.mode == ShellMode::Kiosk, "new window");
     state.unmapped.push(window);
 }
 
@@ -176,6 +177,7 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
         if Brasa::toplevel_needs_configure(surface) {
             WindowData::with(&window, |d| d.ssd = read_ssd(&window));
             toplevel.send_configure();
+            tracing::debug!("new window: first configure sent");
             return;
         }
         let has_buffer = with_states(surface, |states| {
@@ -185,7 +187,9 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
                 .map(|s| s.lock().unwrap().buffer().is_some())
                 .unwrap_or(false)
         });
+        tracing::debug!(has_buffer, "new window committed");
         if has_buffer {
+            tracing::debug!("new window shown");
             state.unmapped.remove(idx);
             WindowData::with(&window, |d| {
                 d.ssd = read_ssd(&window);
@@ -238,6 +242,11 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
                 && matches!(layer.layer(), Layer::Top | Layer::Overlay);
             if wants_focus && state.layer_focus.as_ref() != Some(surface) {
                 state.layer_focus = Some(surface.clone());
+                // Locked: the panel gets the keyboard once the lock screen goes.
+                if state.lock.locked {
+                    layers_changed(state, &output);
+                    return;
+                }
                 if let Some(keyboard) = state.seat.get_keyboard() {
                     keyboard.set_focus(state, Some(surface.clone()), SERIAL_COUNTER.next_serial());
                 }
@@ -329,7 +338,7 @@ fn replace_if_resized(state: &mut Brasa, window: &Window) {
 
 pub fn focus_window(state: &mut Brasa, window: &Window, serial: Serial) {
     state.space.raise_element(window, true);
-    if state.layer_focus.is_some() {
+    if state.layer_focus.is_some() || state.lock.locked {
         return;
     }
     if let (Some(keyboard), Some(surface)) = (state.seat.get_keyboard(), window.wl_surface()) {
@@ -340,6 +349,10 @@ pub fn focus_window(state: &mut Brasa, window: &Window, serial: Serial) {
 
 /// Focus the top window (after one closed, or a panel let go of the keyboard).
 pub fn focus_top_window(state: &mut Brasa) {
+    if state.lock.locked {
+        crate::lock::focus(state);
+        return;
+    }
     if let Some(layer) = state.layer_focus.clone() {
         if let Some(keyboard) = state.seat.get_keyboard() {
             keyboard.set_focus(state, Some(layer), SERIAL_COUNTER.next_serial());

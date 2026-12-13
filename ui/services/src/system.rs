@@ -60,8 +60,17 @@ pub async fn power(what: Power) -> zbus::Result<()> {
     Ok(())
 }
 
+/// Lock this session: logind tells the session's lock screen to start
+/// (Brasa's brasa-lockd listens).
+pub async fn lock() -> zbus::Result<()> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    let session = own_session(&conn).await?;
+    conn.call_method(Some(LOGIND), session.as_str(), Some(SESSION), "Lock", &()).await?;
+    Ok(())
+}
+
 /// This program's login session.
-async fn own_session(conn: &zbus::Connection) -> zbus::Result<OwnedObjectPath> {
+pub async fn own_session(conn: &zbus::Connection) -> zbus::Result<OwnedObjectPath> {
     let reply = match std::env::var("XDG_SESSION_ID") {
         Ok(id) if !id.is_empty() => conn.call_method(Some(LOGIND), LOGIND_PATH, Some(MANAGER), "GetSession", &(id,)).await?,
         _ => conn.call_method(Some(LOGIND), LOGIND_PATH, Some(MANAGER), "GetSessionByPID", &(std::process::id(),)).await?,

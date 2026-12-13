@@ -68,6 +68,7 @@ enum Action {
     Restore,
     Fullscreen,
     Minimize,
+    Lock,
     Quit,
     Vt(i32),
 }
@@ -145,7 +146,8 @@ impl Brasa {
                 return FilterResult::Forward;
             }
             let sym = handle.modified_sym().raw();
-            let action = shortcut(mods, sym, handle.raw_latin_sym_or_raw_current_sym().map(|s| s.raw()), kiosk);
+            // Locked: like a kiosk, only console switching and quitting.
+            let action = shortcut(mods, sym, handle.raw_latin_sym_or_raw_current_sym().map(|s| s.raw()), kiosk || data.lock.locked);
             match action {
                 Some(a) => {
                     data.input.suppressed_keys.push(raw);
@@ -181,6 +183,9 @@ impl Brasa {
                 self.loop_signal.stop();
             }
             Action::Vt(n) => crate::backend::change_vt(self, n),
+            // Through logind, so the lock screen starts the same way as from
+            // the bar's menu or before sleep (brasa-lockd).
+            Action::Lock => crate::spawn(&["loginctl".into(), "lock-session".into()], &self.socket_name),
         }
     }
 
@@ -200,6 +205,13 @@ impl Brasa {
             return Under::Nothing;
         };
         let output_geo = self.space.output_geometry(&output).unwrap();
+        // Locked: only the lock screen is there.
+        if self.lock.locked {
+            return match self.lock.surface_for(&output) {
+                Some(s) => Under::Surface(s.clone(), output_geo.loc.to_f64()),
+                None => Under::Nothing,
+            };
+        }
         let map = layer_map_for_output(&output);
         let layer_hit = |layer: Layer| {
             let local = pos - output_geo.loc.to_f64();
@@ -562,6 +574,7 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
         keysyms::KEY_Down => Some(Action::Restore),
         keysyms::KEY_f | keysyms::KEY_F => Some(Action::Fullscreen),
         keysyms::KEY_m | keysyms::KEY_M => Some(Action::Minimize),
+        keysyms::KEY_l | keysyms::KEY_L => Some(Action::Lock),
         _ => None,
     }
 }

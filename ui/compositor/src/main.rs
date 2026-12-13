@@ -8,6 +8,7 @@
 
 mod backend;
 mod blur;
+mod lock;
 mod config;
 mod cursor;
 mod decor;
@@ -84,6 +85,15 @@ fn main() {
     for cmd in &spawn {
         crate::spawn(cmd, &state.socket_name);
     }
+
+    // Twice a second: start the lock screen again if it died while locked.
+    let _ = event_loop.handle().insert_source(
+        smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500)),
+        |_, _, state| {
+            crate::lock::check(state);
+            smithay::reexports::calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(500))
+        },
+    );
 
     event_loop
         .run(None, &mut state, |state| {

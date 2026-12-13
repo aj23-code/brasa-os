@@ -433,12 +433,12 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
     let blur = (!gpu.software && std::env::var_os("BRASA_NO_BLUR").is_none()).then_some(blur_cache);
-    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur };
+    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     let clear = render::clear_color(theme);
     if gpu.full_redraw {
@@ -450,6 +450,14 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     // planes, no direct scanout of client buffers).
     let flags = if gpu.no_planes { FrameFlags::empty() } else { FrameFlags::DEFAULT };
     let result = surface.drm.render_frame(&mut gpu.renderer, &elements, clear, flags);
+    if debug_frames() {
+        let outcome = match &result {
+            Ok(f) if f.is_empty => "empty".to_string(),
+            Ok(_) => "drawn".to_string(),
+            Err(e) => format!("error {e:?}"),
+        };
+        info!(elements = elements.len(), outcome, "frame");
+    }
     let render_states = result.as_ref().ok().map(|f| f.states.clone());
     let next = match result {
         Ok(frame) if !frame.is_empty => match surface.drm.queue_frame(()) {
@@ -491,8 +499,18 @@ fn set_redraw(state: &mut Brasa, crtc: crtc::Handle, redraw: Redraw) {
     }
 }
 
+/// `BRASA_DEBUG_FRAMES=1`: log every frame drawn and every frame that reaches
+/// the screen.
+pub fn debug_frames() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BRASA_DEBUG_FRAMES").is_some())
+}
+
 /// A frame reached the screen (or the idle wait ended): draw again if asked.
 fn frame_done(state: &mut Brasa, crtc: crtc::Handle) {
+    if debug_frames() {
+        info!("frame done");
+    }
     let Backend::Udev(u) = &mut state.backend else { return };
     let Some(s) = u.gpu.as_mut().and_then(|g| g.outputs.get_mut(&crtc)) else { return };
     let _ = s.drm.frame_submitted();

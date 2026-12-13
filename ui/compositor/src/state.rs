@@ -113,6 +113,9 @@ pub struct Brasa {
     pub pointer_constraints_state: PointerConstraintsState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub pointer_gestures_state: PointerGesturesState,
+    pub session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
+    /// The session lock: while locked only the lock screen is drawn and gets input.
+    pub lock: crate::lock::LockState,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -174,6 +177,8 @@ impl Brasa {
         let pointer_constraints_state = PointerConstraintsState::new::<Self>(&dh);
         let relative_pointer_state = RelativePointerManagerState::new::<Self>(&dh);
         let pointer_gestures_state = PointerGesturesState::new::<Self>(&dh);
+        // Any client may lock the session (and only it can unlock again).
+        let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         let xkb = XkbConfig {
@@ -225,6 +230,8 @@ impl Brasa {
             pointer_constraints_state,
             relative_pointer_state,
             pointer_gestures_state,
+            session_lock_state,
+            lock: Default::default(),
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),
@@ -281,7 +288,14 @@ impl Brasa {
         let time = self.clock.now();
         let throttle = Some(Duration::from_secs(1));
         for window in self.space.elements() {
-            if self.space.outputs_for_element(window).contains(output) {
+            let on = self.space.outputs_for_element(window).contains(output);
+            if crate::backend::udev::debug_frames() {
+                let primary = window.toplevel().and_then(|t| {
+                    with_states(t.wl_surface(), |states| smithay::desktop::utils::surface_primary_scanout_output(t.wl_surface(), states))
+                });
+                tracing::info!(on_output = on, primary = ?primary.map(|o| o.name()), "frame callbacks for a window");
+            }
+            if on {
                 window.send_frame(output, time, throttle, surface_primary_scanout_output);
             }
         }
@@ -302,6 +316,10 @@ impl Brasa {
         }
         if let Some(icon) = &self.dnd_icon {
             smithay::desktop::utils::send_frames_surface_tree(icon, output, time, throttle, |_, _| Some(output.clone()));
+        }
+        // The lock screen on this output, or it never draws again.
+        if let Some(surface) = self.lock.surface_for(output) {
+            smithay::desktop::utils::send_frames_surface_tree(surface, output, time, throttle, |_, _| Some(output.clone()));
         }
     }
 

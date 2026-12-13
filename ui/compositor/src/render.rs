@@ -359,6 +359,11 @@ pub fn cover_crop(image: Size<i32, Logical>, screen: Size<i32, Physical>) -> Rec
 /// Paint title bars that changed. Runs before drawing, while the state can be
 /// changed (drawing itself only reads it).
 pub fn prepare(state: &mut Brasa, output: &Output) {
+    // Which screens each window is on is only worked out by refresh(), which
+    // the event loop runs after each round. A window mapped in this round
+    // would otherwise be left out of this frame and get no frame callback;
+    // with nothing else drawing (kiosk mode), the app then waits forever.
+    state.space.refresh();
     let scale = output.current_scale().integer_scale();
     let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
     let windows: Vec<Window> = state.space.elements().cloned().collect();
@@ -419,6 +424,8 @@ pub struct Scene<'a> {
     /// Blur behind glass panels, per output name; None to draw without blur
     /// (software GPUs).
     pub blur: Option<&'a mut HashMap<String, crate::blur::OutputBlur>>,
+    /// The session lock: while locked, only lock surfaces are drawn.
+    pub lock: &'a crate::lock::LockState,
 }
 
 pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, output: &Output) -> Vec<OutputElement> {
@@ -464,6 +471,19 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
                     .map(OutputElement::Surface),
             );
         }
+    }
+
+    // Locked: the pointer and this screen's lock surface, nothing else (the
+    // clear colour until the lock screen draws).
+    if scene.lock.locked {
+        if let Some(surface) = scene.lock.surface_for(output) {
+            elements.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, surface, (0, 0), scale, 1.0, Kind::Unspecified)
+                    .into_iter()
+                    .map(OutputElement::Surface),
+            );
+        }
+        return elements;
     }
 
     let map = layer_map_for_output(output);
