@@ -59,9 +59,72 @@ pub fn current() -> User {
         })
 }
 
+/// Any account by user id (root included), from passwd text.
+pub fn by_uid_in(passwd: &str, uid: u32) -> Option<User> {
+    passwd.lines().find_map(|line| {
+        let f: Vec<&str> = line.split(':').collect();
+        (f.len() >= 5 && f[2].parse() == Ok(uid)).then(|| {
+            let gecos = f[4].split(',').next().unwrap_or("").trim();
+            User { name: f[0].to_string(), full_name: if gecos.is_empty() { f[0].to_string() } else { gecos.to_string() }, uid }
+        })
+    })
+}
+
+/// The people in a group: those listed as its members and those whose main
+/// group it is, from passwd and group text.
+pub fn group_members_in(passwd: &str, group: &str, gid: u32) -> Vec<User> {
+    let mut names: Vec<&str> = group
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .filter(|f| f.len() >= 4 && f[2].parse() == Ok(gid))
+        .flat_map(|f| f[3].split(',').filter(|n| !n.is_empty()).collect::<Vec<_>>())
+        .collect();
+    names.extend(passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4 && f[3].parse() == Ok(gid)).map(|f| f[0]));
+    let mut users: Vec<User> = Vec::new();
+    for name in names {
+        let found = passwd.lines().find(|l| l.split(':').next() == Some(name)).and_then(|l| l.split(':').nth(2)?.parse().ok()).and_then(|uid| by_uid_in(passwd, uid));
+        if let Some(u) = found {
+            if !users.contains(&u) {
+                users.push(u);
+            }
+        }
+    }
+    users
+}
+
+/// The people who may approve: these users and the members of these groups,
+/// once each, the person running this first.
+pub fn approvers(uids: &[u32], gids: &[u32]) -> Vec<User> {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let mut users: Vec<User> = Vec::new();
+    let found = uids.iter().filter_map(|&u| by_uid_in(&passwd, u)).chain(gids.iter().flat_map(|&g| group_members_in(&passwd, &group, g)));
+    for u in found {
+        if !users.contains(&u) {
+            users.push(u);
+        }
+    }
+    // SAFETY: getuid never fails.
+    let me = unsafe { libc::getuid() };
+    users.sort_by_key(|u| u.uid != me);
+    users
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_approvers() {
+        let passwd = "root:x:0:0:System administrator:/root:/bin/bash\n\
+                      ana:x:1000:100:Ana Silva:/home/ana:/bin/bash\n\
+                      bo:x:1001:1:Bo:/home/bo:/bin/bash\n";
+        let group = "wheel:x:1:ana\nusers:x:100:\n";
+        assert_eq!(by_uid_in(passwd, 0).unwrap().full_name, "System administrator");
+        let wheel: Vec<String> = group_members_in(passwd, group, 1).into_iter().map(|u| u.name).collect();
+        assert_eq!(wheel, ["ana", "bo"]);
+        assert!(group_members_in(passwd, group, 7).is_empty());
+    }
 
     #[test]
     fn only_people_with_a_shell() {

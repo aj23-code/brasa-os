@@ -6,9 +6,13 @@
 //! while locked, and keeps the session locked if it crashes) and checks the
 //! password with PAM. The login screen runs inside the compositor's kiosk
 //! mode under greetd and logs in through greetd's socket.
+//!
+//! `brasa-admin-prompt` asks for a password when an app needs administrator
+//! rights (polkit), in the same look.
 
 pub mod greetd;
 pub mod pam;
+pub mod polkit;
 pub mod users;
 
 use std::path::{Path, PathBuf};

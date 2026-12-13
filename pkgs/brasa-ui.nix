@@ -7,6 +7,7 @@
 #   brasa-portal          Brasa's xdg-desktop-portal backend (Settings: Kindling's mode, accent, title-bar buttons)
 #   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
 #   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
+#   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password
 {
   lib,
   rustPlatform,
@@ -84,7 +85,7 @@ rustPlatform.buildRustPackage {
   # installer also gets the disk tools it calls.
   postFixup = ''
     # The compositor loads EGL at runtime and paints title bars in Inter.
-    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter; do
+    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     # The bar's sound menu talks to PipeWire through WirePlumber's wpctl.

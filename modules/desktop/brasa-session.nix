@@ -2,9 +2,11 @@
 #   brasa.session = "brasa"      use it (default "plasma", the interim desktop)
 #   brasa.compositor.startup     shell programs started with it (bar, dock, ...)
 # Login is greetd with Brasa's login screen (brasa-greeter, in the compositor's
-# kiosk mode); the lock screen is brasa-lock, started by brasa-lockd. Still to
-# come: the settings app (see docs/replacing-plasma.md). Only the test VM uses
-# it so far.
+# kiosk mode); the lock screen is brasa-lock, started by brasa-lockd (and by
+# the compositor after 5 minutes idle). Apps asking for administrator rights
+# get brasa-admin-prompt through brasa-polkit-agent; saved passwords live in
+# oo7's keyring, unlocked at login. Still to come: the settings app (see
+# docs/replacing-plasma.md). Only the test VM uses it so far.
 { config, lib, pkgs, brasaPkgs, ... }:
 let
   cfg = config.brasa;
@@ -23,8 +25,9 @@ let
   # First, once the compositor has exported its environment to systemd and
   # D-Bus: start the session target, which brings up graphical-session.target
   # and so the user services that need a display (the portals).
-  # brasa-lockd starts the lock screen when the session should lock.
-  startup = [ "systemctl --user start brasa-session.target" "brasa-lockd" ] ++ cfg.compositor.startup;
+  # brasa-lockd starts the lock screen when the session should lock;
+  # brasa-polkit-agent asks for a password when an app needs admin rights.
+  startup = [ "systemctl --user start brasa-session.target" "brasa-lockd" "brasa-polkit-agent" ] ++ cfg.compositor.startup;
   startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") startup;
   session = pkgs.writeShellScriptBin "brasa-session" ''
     export XDG_SESSION_TYPE=wayland
@@ -102,6 +105,12 @@ in
     # The lock screen checks the password through PAM, under its own service.
     security.pam.services.brasa-lock = { };
 
+    # Saved passwords (the Secret Service apps use: browsers, mail, Wi-Fi
+    # tools): oo7's keyring, unlocked with the login password as the person
+    # logs in on Brasa's login screen.
+    services.oo7.enable = true;
+    security.pam.services.greetd.oo7.enable = true;
+
     # What the bar's status menus read: battery and power modes, Bluetooth.
     # (NetworkManager and PipeWire come from base.nix.)
     services.upower.enable = true;
@@ -143,6 +152,8 @@ in
       config.brasa = {
         default = [ "gtk" ];
         "org.freedesktop.impl.portal.Settings" = [ "brasa" ];
+        # Sandboxed apps' saved passwords, from oo7's keyring.
+        "org.freedesktop.impl.portal.Secret" = [ "oo7-portal" ];
       };
     };
   };

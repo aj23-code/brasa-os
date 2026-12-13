@@ -116,6 +116,9 @@ pub struct Brasa {
     pub session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     /// The session lock: while locked only the lock screen is drawn and gets input.
     pub lock: crate::lock::LockState,
+    pub idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
+    /// When the person last did anything, for locking after idle.
+    pub idle: crate::idle::IdleState,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -179,6 +182,7 @@ impl Brasa {
         let pointer_gestures_state = PointerGesturesState::new::<Self>(&dh);
         // Any client may lock the session (and only it can unlock again).
         let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let idle_inhibit_state = smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         let xkb = XkbConfig {
@@ -232,6 +236,8 @@ impl Brasa {
             pointer_gestures_state,
             session_lock_state,
             lock: Default::default(),
+            idle_inhibit_state,
+            idle: Default::default(),
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),

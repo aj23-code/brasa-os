@@ -1,7 +1,8 @@
 //! brasa-greeter: Brasa's login screen. greetd runs it inside Brasa's
 //! compositor (kiosk mode), where it is a full-screen panel holding the
 //! keyboard; it logs the chosen person in through greetd and starts their
-//! session (`BRASA_SESSION_CMD`, default `brasa-session`).
+//! session (`BRASA_SESSION_CMD`, default `brasa-session`). Sleep, Restart
+//! and Shut Down sit at the bottom right.
 
 use std::time::Duration;
 
@@ -34,6 +35,35 @@ enum Message {
     Submit,
     LoggedIn(Result<(), String>),
     Opened,
+    Power(Power),
+}
+
+/// The login screen's power buttons.
+#[derive(Debug, Clone, Copy)]
+enum Power {
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl Power {
+    fn label(self) -> &'static str {
+        match self {
+            Power::Sleep => "Sleep",
+            Power::Restart => "Restart",
+            Power::ShutDown => "Shut Down",
+        }
+    }
+
+    /// Through logind, which lets the person at the computer do these
+    /// before anyone has logged in.
+    fn verb(self) -> &'static str {
+        match self {
+            Power::Sleep => "suspend",
+            Power::Restart => "reboot",
+            Power::ShutDown => "poweroff",
+        }
+    }
 }
 
 fn main() -> Result<(), iced_layershell::Error> {
@@ -130,6 +160,20 @@ fn update(g: &mut Greeter, message: Message) -> Task<Message> {
         }
         // greetd starts the session and ends this greeter.
         Message::LoggedIn(Ok(())) => std::process::exit(0),
+        Message::Power(p) => {
+            if g.busy {
+                return Task::none();
+            }
+            let failed = match std::process::Command::new("systemctl").arg(p.verb()).output() {
+                Ok(out) if out.status.success() => None,
+                Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            g.note = failed.map(|e| {
+                eprintln!("brasa-greeter: {} failed: {e}", p.verb());
+                format!("Couldn't {}.", p.label().to_lowercase())
+            });
+        }
         Message::LoggedIn(Err(e)) => {
             g.busy = false;
             g.note = Some(e);
@@ -166,7 +210,12 @@ fn view(g: &Greeter) -> Element<'_, Message> {
             on_input: Message::Password,
             on_submit: Message::Submit,
             above,
-            corner: None,
+            corner: Some(
+                [Power::Sleep, Power::Restart, Power::ShutDown]
+                    .into_iter()
+                    .fold(row![].spacing(kindling::space::XS), |r, p| r.push(kindling::components::button(g.look, ButtonKind::Secondary, p.label(), Message::Power(p))))
+                    .into(),
+            ),
         },
     )
 }

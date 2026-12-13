@@ -14,6 +14,7 @@ mod cursor;
 mod decor;
 mod foreign_toplevel;
 mod grabs;
+mod idle;
 mod input;
 mod render;
 mod shell;
@@ -86,11 +87,13 @@ fn main() {
         crate::spawn(cmd, &state.socket_name);
     }
 
-    // Twice a second: start the lock screen again if it died while locked.
+    // Twice a second: start the lock screen again if it died while locked, and
+    // lock after idle.
     let _ = event_loop.handle().insert_source(
         smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500)),
         |_, _, state| {
             crate::lock::check(state);
+            crate::idle::check(state);
             smithay::reexports::calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(500))
         },
     );

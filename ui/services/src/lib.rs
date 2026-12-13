@@ -12,7 +12,9 @@
 //! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
 //!
 //! `portal` is the other way round: Brasa's settings portal backend, which
-//! tells apps Kindling's preferences (binary `brasa-portal`).
+//! tells apps Kindling's preferences (binary `brasa-portal`). `polkit` is
+//! the session's polkit agent (binary `brasa-polkit-agent`), which starts the
+//! admin prompt when an app needs administrator rights.
 //!
 //! [`watch`] gives one stream of [`Update`]s: each area sends its full state
 //! when it starts and again whenever it changes (D-Bus signals, with a slow
@@ -24,6 +26,7 @@ pub mod bluetooth;
 pub mod media;
 pub mod network;
 pub mod notifications;
+pub mod polkit;
 pub mod portal;
 pub mod power;
 pub mod sound;

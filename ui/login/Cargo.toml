@@ -1,6 +1,6 @@
 [package]
 name = "brasa-login"
-description = "Brasa's lock screen and login screen (Kindling): brasa-lock and brasa-greeter"
+description = "Brasa's lock screen, login screen and admin prompt (Kindling): brasa-lock, brasa-greeter, brasa-admin-prompt"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
