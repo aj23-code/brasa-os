@@ -7,6 +7,8 @@ version.workspace = true
 
 [dependencies]
 kindling = { path = "../kindling" }
+# The wallpaper chosen in Settings.
+brasa-config = { path = "../config" }
 iced.workspace = true
 chrono.workspace = true
 # The lock screen is a session-lock client (ext-session-lock-v1), from the

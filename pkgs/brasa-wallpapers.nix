@@ -39,6 +39,9 @@ let
     done
     make ${w.dark} 400x225 .
     magick 400x225.* $dir/contents/screenshot.png && rm 400x225.*
+    # The light picture's preview too, for Settings' Appearance page in light mode.
+    make ${w.light} 400x225 .
+    magick 400x225.* $dir/contents/screenshot_light.png && rm 400x225.*
     cat > $dir/metadata.json <<'JSON'
     {
       "KPlugin": {

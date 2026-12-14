@@ -8,7 +8,8 @@
 //! Env:   KINDLING_FONT   path to a .ttf/.otf to use as the UI font (optional)
 //!        KINDLING_FONT_FAMILY  its family name (default "Inter")
 //!        KINDLING_DOCK_MARGIN  gap under the dock in px (default 12)
-//!        KINDLING_MODE  "dark" (default) or "light"
+//!        KINDLING_MODE  "dark" (default) or "light", unless Settings chose one
+//!                       ([appearance] in ~/.config/brasa/settings.toml, followed live)
 //!        KINDLING_SIZE  "desk" (default), "handheld" or "couch"
 //!        KINDLING_DISPLAY_FONT  path to Space Grotesk, for titles (optional)
 //!        KINDLING_BAR_DEMO  seconds per menu: the bar opens each of its menus in
@@ -81,6 +82,8 @@ struct Prompt {
 struct Panel {
     part: Part,
     mode: Mode,
+    /// Follows the look chosen in Settings (dark or light, accent colour).
+    look: kindling::appearance::Follow,
     size_mode: SizeMode,
     now: DateTime<Local>,
     /// The pinned apps; `apps` adds the unpinned ones that have windows.
@@ -139,6 +142,8 @@ struct Panel {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// Check whether the look changed in Settings.
+    Look,
     Launch(usize),
     Hover(usize),
     Unhover(usize),
@@ -214,11 +219,6 @@ fn main() -> Result<(), iced_layershell::Error> {
             eprintln!("usage: kindling-panel-test bar | dock | pill | notifications");
             std::process::exit(2);
         }
-    };
-
-    let mode = match std::env::var("KINDLING_MODE").as_deref() {
-        Ok("light") => Mode::Light,
-        _ => Mode::Dark,
     };
 
     let size_mode = match std::env::var("KINDLING_SIZE").as_deref() {
@@ -301,9 +301,11 @@ fn main() -> Result<(), iced_layershell::Error> {
         move || {
             let running = apps::running(&dock_apps);
             let toplevels = if matches!(part, Part::Dock | Part::Bar) { toplevels::Toplevels::connect().map(std::sync::Arc::new) } else { None };
+            let look = kindling::appearance::Follow::new();
             Panel {
                 part,
-                mode,
+                mode: look.current().mode,
+                look,
                 size_mode,
                 now: Local::now(),
                 pinned: dock_apps.clone(),
@@ -356,7 +358,9 @@ fn main() -> Result<(), iced_layershell::Error> {
         // The dock's dots and the bar's app name follow the window list quickly.
         let every = if state.toplevels.is_some() { Duration::from_millis(300) } else { Duration::from_secs(1) };
         let tick = iced::time::every(every).map(|_| Message::Tick);
-        match state.part {
+        // The look chosen in Settings, switched while running.
+        let look = iced::time::every(Duration::from_secs(1)).map(|_| Message::Look);
+        let parts = match state.part {
             Part::Bar => {
                 let mut subs = vec![tick, iced::Subscription::run(service_updates), iced::Subscription::run(bluetooth_agent)];
                 // Escape backs out of a prompt while the bar has the keyboard.
@@ -373,7 +377,8 @@ fn main() -> Result<(), iced_layershell::Error> {
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
             ]),
             _ => tick,
-        }
+        };
+        iced::Subscription::batch([parts, look])
     })
     .settings(settings)
     .run()
@@ -427,6 +432,11 @@ fn namespace() -> String {
 
 fn update(panel: &mut Panel, message: Message) -> Task<Message> {
     match message {
+        Message::Look => {
+            if let Some(look) = panel.look.changed() {
+                panel.mode = look.mode;
+            }
+        }
         Message::Tick => {
             let last_second = panel.now.timestamp();
             panel.now = Local::now();

@@ -7,6 +7,7 @@ QEMU's monitor can't click, so this speaks just enough of the RFB protocol
 Usage: tools/vnc-input.py ACTION...
   click X Y          left click at X,Y (screen pixels)
   move X Y           move the pointer
+  scroll X Y N       turn the wheel at X,Y: N notches down (negative: up)
   type TEXT          type text (ASCII)
   key NAME           press a key: Return, Escape, Tab, BackSpace, Up, Down, ...
                      or a combination: Super+Return, Control+c
@@ -88,6 +89,16 @@ def main(args):
                 time.sleep(0.08)
                 pointer(s, x, y, 0)
             i += 3
+        elif a == "scroll":
+            x, y, n = int(args[i + 1]), int(args[i + 2]), int(args[i + 3])
+            pointer(s, x, y, 0)
+            # Wheel notches are presses of button 4 (up) or 5 (down).
+            button = 16 if n > 0 else 8
+            for _ in range(abs(n)):
+                pointer(s, x, y, button)
+                pointer(s, x, y, 0)
+                time.sleep(0.03)
+            i += 4
         elif a == "type":
             for ch in args[i + 1]:
                 if ch in SHIFTED or ch.isupper():

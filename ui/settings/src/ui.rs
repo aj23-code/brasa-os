@@ -10,6 +10,11 @@ pub fn title<'a, M: 'a>(words: &'a str) -> Element<'a, M> {
     styled(words, type_scale::TITLE_2).into()
 }
 
+/// A group's heading inside a card.
+pub fn heading<'a, M: 'a>(words: &'a str) -> Element<'a, M> {
+    styled(words, type_scale::HEADLINE).into()
+}
+
 /// A group of settings on the card surface (tint only, no outline).
 pub fn card<'a, M: 'a>(look: Look, content: impl Into<Element<'a, M>>) -> Container<'a, M> {
     let mode = look.theme;

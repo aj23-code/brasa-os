@@ -7,13 +7,16 @@
 //!
 //! | Namespace | Key | Value |
 //! |---|---|---|
-//! | `org.freedesktop.appearance` | `color-scheme` | 1 dark, 2 light (Kindling's mode) |
-//! | `org.freedesktop.appearance` | `accent-color` | Kindling's brand ember, as RGB 0-1 |
+//! | `org.freedesktop.appearance` | `color-scheme` | 1 dark, 2 light (the look chosen in Settings) |
+//! | `org.freedesktop.appearance` | `accent-color` | the accent colour's brand tone, as RGB 0-1 |
 //! | `org.freedesktop.appearance` | `contrast` | 0 (normal) |
 //! | `org.gnome.desktop.wm.preferences` | `button-layout` | minimise, maximise, close on the right |
 //!
 //! The last namespace is GNOME's name for the setting: it is simply where GTK
 //! (and Firefox through it) looks for the button layout; nothing GNOME runs.
+//!
+//! When the look changes in Settings, the portal sends `SettingChanged` for
+//! the colour scheme and accent, so open apps switch without restarting.
 
 use std::collections::HashMap;
 
@@ -46,13 +49,6 @@ pub fn settings(mode: kindling::Mode) -> HashMap<&'static str, HashMap<&'static 
     ])
 }
 
-/// Kindling's mode for this session (`KINDLING_MODE`, dark unless "light").
-pub fn session_mode() -> kindling::Mode {
-    match std::env::var("KINDLING_MODE").as_deref() {
-        Ok("light") => kindling::Mode::Light,
-        _ => kindling::Mode::Dark,
-    }
-}
 
 /// Does a namespace match one of the patterns an app asked for? Patterns are
 /// names, or prefixes ending in `*`; none means all.
@@ -95,6 +91,23 @@ impl Settings {
             .and_then(|mut keys| keys.remove(key.as_str()))
             .ok_or_else(|| PortalError::NotFound(format!("{namespace} {key}")))
     }
+
+    #[zbus(signal)]
+    pub async fn setting_changed(emitter: &zbus::object_server::SignalEmitter<'_>, namespace: &str, key: &str, value: zbus::zvariant::Value<'_>) -> zbus::Result<()>;
+}
+
+/// The look changed: answer with it from now on and tell the apps listening.
+pub async fn look_changed(conn: &zbus::Connection, mode: kindling::Mode) -> zbus::Result<()> {
+    let iface = conn.object_server().interface::<_, Settings>(PATH).await?;
+    iface.get_mut().await.mode = mode;
+    let mut all = settings(mode);
+    let appearance = all.remove("org.freedesktop.appearance").unwrap_or_default();
+    for key in ["color-scheme", "accent-color"] {
+        if let Some(v) = appearance.get(key) {
+            Settings::setting_changed(iface.signal_emitter(), "org.freedesktop.appearance", key, v.try_clone()?.into()).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

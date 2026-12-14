@@ -16,13 +16,106 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The token set for this mode.
+    /// The token set for this mode, in the accent colour chosen for this
+    /// program (see [`set_accent`]; ember unless changed).
     pub fn palette(self) -> &'static Palette {
+        &PALETTES[self as usize][accent() as usize]
+    }
+
+    /// "dark" or "light", as the settings file and `KINDLING_MODE` spell it.
+    pub fn name(self) -> &'static str {
         match self {
-            Mode::Dark => &DARK,
-            Mode::Light => &LIGHT,
+            Mode::Dark => "dark",
+            Mode::Light => "light",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Mode> {
+        match name {
+            "dark" => Some(Mode::Dark),
+            "light" => Some(Mode::Light),
+            _ => None,
+        }
+    }
+}
+
+/// The accent colour: what buttons, toggles, selections, links and the focus
+/// ring are drawn in. Ember is Brasa's own; the others are choices in Settings.
+/// Every one passes the same contrast tests as ember, in both modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum AccentColor {
+    #[default]
+    Ember,
+    Red,
+    Pink,
+    Purple,
+    Blue,
+    Teal,
+    Green,
+    Graphite,
+}
+
+impl AccentColor {
+    pub const ALL: [AccentColor; 8] = [
+        AccentColor::Ember,
+        AccentColor::Red,
+        AccentColor::Pink,
+        AccentColor::Purple,
+        AccentColor::Blue,
+        AccentColor::Teal,
+        AccentColor::Green,
+        AccentColor::Graphite,
+    ];
+
+    /// The name in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            AccentColor::Ember => "ember",
+            AccentColor::Red => "red",
+            AccentColor::Pink => "pink",
+            AccentColor::Purple => "purple",
+            AccentColor::Blue => "blue",
+            AccentColor::Teal => "teal",
+            AccentColor::Green => "green",
+            AccentColor::Graphite => "graphite",
+        }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            AccentColor::Ember => "Ember",
+            AccentColor::Red => "Red",
+            AccentColor::Pink => "Pink",
+            AccentColor::Purple => "Purple",
+            AccentColor::Blue => "Blue",
+            AccentColor::Teal => "Teal",
+            AccentColor::Green => "Green",
+            AccentColor::Graphite => "Graphite",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<AccentColor> {
+        AccentColor::ALL.into_iter().find(|a| a.name() == name)
+    }
+
+    /// Its brand colour (the swatch).
+    pub fn swatch(self) -> Color {
+        ACCENTS[self as usize].brand
+    }
+}
+
+static ACCENT_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Draw this program in an accent colour from now on.
+pub fn set_accent(accent: AccentColor) {
+    ACCENT_CHOICE.store(accent as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The accent colour this program draws in.
+pub fn accent() -> AccentColor {
+    AccentColor::ALL.get(ACCENT_CHOICE.load(std::sync::atomic::Ordering::Relaxed) as usize).copied().unwrap_or_default()
 }
 
 /// How much glass a surface uses.
@@ -166,6 +259,72 @@ const ACCENT: Accent = Accent {
     fill_pressed: rgb(0xA83D08),
     on_fill: rgb(0xFFFFFF),
 };
+
+/// An accent colour's tokens. Each was made from ember's by keeping every
+/// token's brightness (relative luminance) and changing the hue, so the
+/// contrast against surfaces and white text stays the same.
+#[derive(Clone, Copy, Debug)]
+struct AccentSet {
+    brand: Color,
+    glow: Color,
+    fill: Color,
+    fill_hover: Color,
+    fill_pressed: Color,
+    link_dark: Color,
+    link_light: Color,
+    focus_dark: Color,
+    focus_light: Color,
+}
+
+const fn accent_set(h: [u32; 9]) -> AccentSet {
+    AccentSet {
+        brand: rgb(h[0]),
+        glow: rgb(h[1]),
+        fill: rgb(h[2]),
+        fill_hover: rgb(h[3]),
+        fill_pressed: rgb(h[4]),
+        link_dark: rgb(h[5]),
+        link_light: rgb(h[6]),
+        focus_dark: rgb(h[7]),
+        focus_light: rgb(h[8]),
+    }
+}
+
+/// In `AccentColor` order: brand, glow, fill, hover, pressed, link (dark,
+/// light), focus (dark, light).
+const ACCENTS: [AccentSet; 8] = [
+    accent_set([0xE8590C, 0xF59F00, 0xC2470A, 0xCC4B0A, 0xA83D08, 0xFF9152, 0xA83D08, 0xFFD8A8, 0xC2470A]),
+    accent_set([0xE45761, 0xF09D7F, 0xD7232F, 0xDD303C, 0xBB1E29, 0xEE959B, 0xBB1E29, 0xFAD5D8, 0xD7232F]),
+    accent_set([0xDE5499, 0xF099A8, 0xCE277A, 0xD72C82, 0xB2226A, 0xEA93BE, 0xB2226A, 0xF9D4E7, 0xCE277A]),
+    accent_set([0xA66FD5, 0xDC9AE6, 0x914FCC, 0x9757CE, 0x8239C3, 0xC49FE3, 0x8239C3, 0xE8D8F6, 0x914FCC]),
+    accent_set([0x4588E1, 0xA5ACF4, 0x226DD0, 0x2473DB, 0x1D5EB4, 0x84B0EB, 0x1D5EB4, 0xCDE0F9, 0x226DD0]),
+    accent_set([0x169692, 0x4DBDEE, 0x127C79, 0x13827F, 0x0F6B68, 0x1CC1BC, 0x0F6B68, 0x72F2ED, 0x127C79]),
+    accent_set([0x2D9A55, 0x31C79A, 0x257E46, 0x278549, 0x206D3C, 0x39C56D, 0x206D3C, 0xB0EBC6, 0x257E46]),
+    accent_set([0x8E857F, 0xB6B0AC, 0x756E68, 0x7C736E, 0x655E5A, 0xB2ACA8, 0x655E5A, 0xE0DDDC, 0x756E68]),
+];
+
+/// A theme's palette in another accent colour.
+const fn with_accent(base: Palette, a: AccentSet, dark: bool) -> Palette {
+    Palette {
+        accent: Accent { brand: a.brand, glow: a.glow, fill: a.fill, fill_hover: a.fill_hover, fill_pressed: a.fill_pressed, on_fill: base.accent.on_fill },
+        text: Text { link: if dark { a.link_dark } else { a.link_light }, ..base.text },
+        focus: if dark { a.focus_dark } else { a.focus_light },
+        ..base
+    }
+}
+
+const fn all_accents(base: Palette, dark: bool) -> [Palette; 8] {
+    let mut out = [base; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = with_accent(base, ACCENTS[i], dark);
+        i += 1;
+    }
+    out
+}
+
+/// Every palette: [mode][accent].
+static PALETTES: [[Palette; 8]; 2] = [all_accents(DARK, true), all_accents(LIGHT, false)];
 
 pub const DARK: Palette = Palette {
     surface: [rgb(0x16120F), rgb(0x1D1814), rgb(0x251F1A), rgb(0x2E2620)],
@@ -323,6 +482,20 @@ mod tests {
                 assert!(g.tint.a > p.shadow.a * 0.35 + 0.04);
             }
         }
+    }
+
+    #[test]
+    fn every_accent_meets_contrast() {
+        for mode in [Mode::Dark, Mode::Light] {
+            for (i, a) in AccentColor::ALL.iter().enumerate() {
+                assert_eq!(*a as usize, i);
+                check_palette(&format!("{mode:?} {}", a.name()), &PALETTES[mode as usize][i]);
+                assert_eq!(AccentColor::from_name(a.name()), Some(*a));
+            }
+        }
+        // Ember is the plain palette.
+        assert_eq!(PALETTES[0][0].accent.fill, DARK.accent.fill);
+        assert_eq!(PALETTES[1][0].text.link, LIGHT.text.link);
     }
 
     #[test]

@@ -25,12 +25,13 @@ use kindling::{space, Look, Material, Mode};
 /// The password field, for focusing it.
 pub const PASSWORD_FIELD: &str = "password";
 
-/// Kindling's mode for this session (`KINDLING_MODE`).
+/// The look chosen in Settings (dark or light, accent colour; the login
+/// screen has no settings file and so uses the session's `KINDLING_MODE`).
+/// Also switches Kindling to that accent colour.
 pub fn mode() -> Mode {
-    match std::env::var("KINDLING_MODE").as_deref() {
-        Ok("light") => Mode::Light,
-        _ => Mode::Dark,
-    }
+    let look = kindling::appearance::load();
+    kindling::set_accent(look.accent);
+    look.mode
 }
 
 /// Fonts named by `KINDLING_FONT` and `KINDLING_DISPLAY_FONT`.
@@ -46,11 +47,13 @@ pub fn ui_font() -> Font {
     Font::with_name(kindling::metrics::UI_FAMILY)
 }
 
-/// The session's wallpaper (`BRASA_WALLPAPER`: one image, or a KDE-style
-/// folder with contents/images and contents/images_dark): the biggest image
-/// up to 4K for the mode (bigger ones take long to decode).
+/// The wallpaper chosen in Settings, else the session's (`BRASA_WALLPAPER`):
+/// one image, or a KDE-style folder with contents/images and
+/// contents/images_dark, from which the biggest image up to 4K for the mode
+/// (bigger ones take long to decode).
 pub fn wallpaper(mode: Mode) -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("BRASA_WALLPAPER")?);
+    let chosen = brasa_config::load_from(&brasa_config::path()).0.appearance.wallpaper_path();
+    let path = chosen.or_else(|| std::env::var_os("BRASA_WALLPAPER").map(PathBuf::from))?;
     if path.is_file() {
         return Some(path);
     }

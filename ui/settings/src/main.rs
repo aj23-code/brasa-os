@@ -1,15 +1,19 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
-//! Usage: brasa-settings [displays | screen-lock]   (the page to open on)
+//! Usage: brasa-settings [displays | appearance | screen-lock]   (the page to open on)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
 //! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
-//! keyboard and mouse, default apps; updates, about. Built so far: Displays and
-//! Screen lock.
+//! keyboard and mouse, default apps; updates, about. Built so far: Displays,
+//! Appearance and Screen lock.
 //!
-//! Env: KINDLING_MODE (dark, light), KINDLING_SIZE (desk, handheld, couch),
+//! The window follows the look chosen on the Appearance page as it changes.
+//!
+//! Env: KINDLING_MODE (dark, light; when Appearance hasn't chosen),
+//! KINDLING_SIZE (desk, handheld, couch),
 //! KINDLING_FONT, KINDLING_DISPLAY_FONT (fonts).
 
+mod appearance;
 mod displays;
 mod lock;
 mod outputs;
@@ -27,15 +31,17 @@ use kindling::{space, Icon, Look, Mode, SizeMode};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageId {
     Displays,
+    Appearance,
     ScreenLock,
 }
 
 impl PageId {
-    const ALL: [PageId; 2] = [PageId::Displays, PageId::ScreenLock];
+    const ALL: [PageId; 3] = [PageId::Displays, PageId::Appearance, PageId::ScreenLock];
 
     fn name(self) -> &'static str {
         match self {
             PageId::Displays => "Displays",
+            PageId::Appearance => "Appearance",
             PageId::ScreenLock => "Screen lock",
         }
     }
@@ -43,6 +49,7 @@ impl PageId {
     fn icon(self) -> Icon {
         match self {
             PageId::Displays => Icon::Monitor,
+            PageId::Appearance => Icon::Palette,
             PageId::ScreenLock => Icon::Lock,
         }
     }
@@ -50,6 +57,7 @@ impl PageId {
     fn from_arg(arg: &str) -> Option<PageId> {
         match arg {
             "displays" => Some(PageId::Displays),
+            "appearance" => Some(PageId::Appearance),
             "screen-lock" | "lock" => Some(PageId::ScreenLock),
             _ => None,
         }
@@ -60,13 +68,18 @@ impl PageId {
 enum Message {
     Go(PageId),
     Displays(displays::Message),
+    Appearance(appearance::Message),
     Lock(lock::Message),
+    /// Check whether the look changed.
+    Look,
 }
 
 struct Settings {
     look: Look,
+    follow: kindling::appearance::Follow,
     page: PageId,
     displays: displays::Page,
+    appearance: appearance::Page,
     lock: lock::Page,
 }
 
@@ -74,28 +87,28 @@ fn main() -> iced::Result {
     let page = match std::env::args().nth(1) {
         None => PageId::Displays,
         Some(arg) => PageId::from_arg(&arg).unwrap_or_else(|| {
-            eprintln!("usage: brasa-settings [displays | screen-lock]");
+            eprintln!("usage: brasa-settings [displays | appearance | screen-lock]");
             std::process::exit(2);
         }),
-    };
-    let theme = match std::env::var("KINDLING_MODE").as_deref() {
-        Ok("light") => Mode::Light,
-        _ => Mode::Dark,
     };
     let size = match std::env::var("KINDLING_SIZE").as_deref() {
         Ok("handheld") => SizeMode::Handheld,
         Ok("couch") => SizeMode::Couch,
         _ => SizeMode::Desk,
     };
-    let look = Look::new(theme, size);
     let mut app = iced::application(
-        move || Settings { look, page, displays: displays::Page::default(), lock: lock::Page::load() },
+        move || {
+            // The look chosen on the Appearance page (else the session's).
+            let follow = kindling::appearance::Follow::new();
+            let look = Look::new(follow.current().mode, size);
+            Settings { look, follow, page, displays: displays::Page::default(), appearance: appearance::Page::load(), lock: lock::Page::load() }
+        },
         update,
         view,
     )
     .title("Settings")
     .subscription(subscription)
-    .theme(move |_: &Settings| if theme == Mode::Light { Theme::Light } else { Theme::Dark })
+    .theme(|s: &Settings| if s.look.theme == Mode::Light { Theme::Light } else { Theme::Dark })
     .window(iced::window::Settings {
         size: iced::Size::new(880.0, 620.0),
         min_size: Some(iced::Size::new(640.0, 420.0)),
@@ -120,7 +133,18 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
     match message {
         Message::Go(page) => s.page = page,
         Message::Displays(m) => s.displays.update(m),
+        Message::Appearance(m) => {
+            let task = s.appearance.update(m).map(Message::Appearance);
+            // Switch this window straight away rather than on the next check.
+            return Task::batch([task, Task::done(Message::Look)]);
+        }
         Message::Lock(m) => s.lock.update(m),
+        Message::Look => {
+            if let Some(look) = s.follow.changed() {
+                s.look.theme = look.mode;
+                s.appearance.reload();
+            }
+        }
     }
     Task::none()
 }
@@ -129,10 +153,11 @@ fn subscription(s: &Settings) -> Subscription<Message> {
     // The screens are followed all the time, so a change made while another
     // page is open still counts down and can go back.
     let screens = Subscription::run(outputs::watch).map(|e| Message::Displays(displays::Message::Screens(e)));
+    let look = iced::time::every(Duration::from_secs(1)).map(|_| Message::Look);
     if s.displays.counting() {
-        Subscription::batch([screens, iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick))])
+        Subscription::batch([screens, look, iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick))])
     } else {
-        screens
+        Subscription::batch([screens, look])
     }
 }
 
@@ -146,6 +171,7 @@ fn view(s: &Settings) -> Element<'_, Message> {
     });
     let page: Element<'_, Message> = match s.page {
         PageId::Displays => s.displays.view(look).map(Message::Displays),
+        PageId::Appearance => s.appearance.view(look).map(Message::Appearance),
         PageId::ScreenLock => s.lock.view(look).map(Message::Lock),
     };
     let content = scrollable(container(container(page).max_width(720)).center_x(Length::Fill).padding([space::XL, space::XXL]))

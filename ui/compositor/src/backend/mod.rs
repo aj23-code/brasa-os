@@ -102,6 +102,14 @@ pub fn apply_heads(state: &mut Brasa, changes: &[crate::output_management::HeadC
     }
 }
 
+/// Draw every screen in full next time (the theme or wallpaper changed).
+pub fn repaint_all(state: &mut Brasa) {
+    if let Backend::Udev(_) = &state.backend {
+        udev::repaint_all(state);
+    }
+    state.queue_redraw_all();
+}
+
 /// Screens on or off (idle).
 pub fn set_screens_on(state: &mut Brasa, on: bool) {
     if let Backend::Udev(_) = &state.backend {

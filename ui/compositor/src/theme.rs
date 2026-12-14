@@ -77,15 +77,6 @@ impl Theme {
         }
     }
 
-    /// The theme picked by `KINDLING_MODE` ("dark" by default, or "light"), the
-    /// same switch the Kindling panels read.
-    pub fn from_env() -> Self {
-        let mode = match std::env::var("KINDLING_MODE").as_deref() {
-            Ok("light") => Mode::Light,
-            _ => Mode::Dark,
-        };
-        Theme::new(mode)
-    }
 }
 
 #[cfg(test)]

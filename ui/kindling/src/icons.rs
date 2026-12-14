@@ -106,6 +106,7 @@ icons! {
     Close => "x",
     Monitor => "monitor",
     Lock => "lock",
+    Palette => "palette",
 }
 
 /// An icon at `size` desk px, drawn in `color`.

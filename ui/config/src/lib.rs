@@ -5,6 +5,12 @@
 //! reported and ignored.
 //!
 //! ```toml
+//! [appearance]
+//! mode = "dark"                 # or "light"; leave out for the session's default
+//! accent = "ember"              # ember, red, pink, purple, blue, teal, green, graphite
+//! wallpaper = "Brasa-Halo"      # an installed wallpaper (share/wallpapers/<id>),
+//!                               # or an image file ("/home/me/Pictures/hills.jpg")
+//!
 //! [idle]
 //! lock_after = 300              # seconds without input before locking; 0 never
 //! screen_off_after = 600        # ...before the screens turn off; 0 never
@@ -29,9 +35,59 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Appearance::is_unset")]
+    pub appearance: Appearance,
     pub idle: Idle,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<Display>,
+}
+
+/// How the desktop looks. Anything left out takes the session's default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    /// "dark" or "light".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Kindling's accent colour by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// An installed wallpaper's id, or the path of an image file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<String>,
+}
+
+impl Appearance {
+    pub fn is_unset(&self) -> bool {
+        self == &Appearance::default()
+    }
+
+    /// Where the wallpaper is: an image file as given, else an installed
+    /// wallpaper folder (the user's own first, then the system's).
+    pub fn wallpaper_path(&self) -> Option<PathBuf> {
+        let w = self.wallpaper.as_deref().filter(|w| !w.is_empty())?;
+        if w.contains('/') {
+            return Some(PathBuf::from(w));
+        }
+        wallpaper_dirs().into_iter().map(|d| d.join(w)).find(|p| p.is_dir())
+    }
+}
+
+/// Where installed wallpapers live (KDE's package layout, as
+/// `pkgs/brasa-wallpapers.nix` makes them): the user's, then the system's.
+pub fn wallpaper_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))) {
+        dirs.push(data.join("wallpapers"));
+    }
+    let system = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+    for d in system.split(':').filter(|d| !d.is_empty()).chain(["/run/current-system/sw/share"]) {
+        let d = PathBuf::from(d).join("wallpapers");
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
 }
 
 /// What happens when no one touches the keyboard, pointer or touchpad.
@@ -175,6 +231,7 @@ mod tests {
     #[test]
     fn reads_what_it_writes() {
         let s = Settings {
+            appearance: Appearance::default(),
             idle: Idle { lock_after: 120, screen_off_after: 0, screen_off_when_locked: 30 },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };
@@ -190,6 +247,18 @@ mod tests {
         assert_eq!(s.display("Some Screen", "HDMI-A-1").and_then(|d| d.scale), Some(1.5));
         assert!(s.display("Some Screen", "DP-1").is_none());
         assert_eq!(after(0), None);
+    }
+
+    #[test]
+    fn appearance_is_optional_and_round_trips() {
+        let s = Settings::parse("[appearance]\nmode = \"light\"\naccent = \"teal\"\n").unwrap();
+        assert_eq!(s.appearance.mode.as_deref(), Some("light"));
+        assert_eq!(s.appearance.wallpaper, None);
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+        // Unset appearance isn't written at all.
+        assert!(!Settings::default().to_toml().contains("appearance"));
+        let custom = Appearance { wallpaper: Some("/tmp/x.jpg".into()), ..Appearance::default() };
+        assert_eq!(custom.wallpaper_path(), Some(PathBuf::from("/tmp/x.jpg")));
     }
 
     #[test]

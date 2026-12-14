@@ -592,6 +592,15 @@ pub fn apply_heads(state: &mut Brasa, changes: &[HeadChange], test_only: bool) -
     if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
+/// Draw every screen in full next frame.
+pub fn repaint_all(state: &mut Brasa) {
+    let Backend::Udev(u) = &mut state.backend else { return };
+    let Some(gpu) = &mut u.gpu else { return };
+    for s in gpu.outputs.values_mut() {
+        s.repaint_all = true;
+    }
+}
+
 /// Screens on or off (idle): off clears each display controller (DPMS off);
 /// on repaints everything.
 pub fn set_power(state: &mut Brasa, on: bool) {

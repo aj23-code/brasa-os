@@ -7,3 +7,5 @@ version.workspace = true
 
 [dependencies]
 iced.workspace = true
+# The look chosen in Settings ([appearance] in the settings file).
+brasa-config = { path = "../config" }

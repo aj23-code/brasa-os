@@ -10,6 +10,7 @@
 //! programs it starts; anywhere else panels use the heavier solid tint, which
 //! keeps text readable on its own, so a Kindling surface works on any compositor.
 
+pub mod appearance;
 pub mod components;
 pub mod icons;
 pub mod metrics;
@@ -23,7 +24,7 @@ use iced::{border, Alignment, Background, Border, Color, Element, Length, Shadow
 pub use components::{ButtonKind, Look};
 pub use icons::{icon, Icon};
 pub use metrics::{radius, space, SizeMode, TextStyle};
-pub use tokens::{Material, Mode, Palette};
+pub use tokens::{set_accent, AccentColor, Material, Mode, Palette};
 
 /// Text set in one step of the type scale (`metrics::text`).
 pub fn styled<'a>(content: impl text::IntoFragment<'a>, style: TextStyle) -> Text<'a> {

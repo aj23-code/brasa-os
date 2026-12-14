@@ -84,7 +84,7 @@ in
     compositor.theme = lib.mkOption {
       type = lib.types.enum [ "dark" "light" ];
       default = "dark";
-      description = "Kindling theme for the compositor and shell until there is a settings app.";
+      description = "Default Kindling theme for the compositor, shell and login screen; Settings (Appearance) overrides it for each user.";
     };
   };
 

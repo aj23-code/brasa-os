@@ -205,8 +205,11 @@ impl Brasa {
         }
 
         let foreign_toplevels = crate::foreign_toplevel::ForeignToplevelState::new(&dh);
-        let theme = Theme::from_env();
-        let wallpaper = crate::render::Wallpaper::new(config.wallpaper.clone(), theme.mode == kindling::Mode::Dark);
+        // The look chosen in Settings, else the session's default.
+        let look = kindling::appearance::resolve(&settings.appearance);
+        kindling::set_accent(look.accent);
+        let theme = Theme::new(look.mode);
+        let wallpaper = crate::render::Wallpaper::new(settings.appearance.wallpaper_path().or_else(|| config.wallpaper.clone()), look.mode == kindling::Mode::Dark);
         Brasa {
             display_handle: dh,
             loop_handle,
