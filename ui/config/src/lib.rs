@@ -1,0 +1,211 @@
+//! Brasa's settings file: `$XDG_CONFIG_HOME/brasa/settings.toml` (normally
+//! `~/.config/brasa/settings.toml`). The compositor reads it at start and
+//! again whenever it changes; the Settings app writes it. Anything missing
+//! takes its default, so an empty or absent file is fine, and a broken one is
+//! reported and ignored.
+//!
+//! ```toml
+//! [idle]
+//! lock_after = 300              # seconds without input before locking; 0 never
+//! screen_off_after = 600        # ...before the screens turn off; 0 never
+//! screen_off_when_locked = 60   # ...once locked; 0 never
+//!
+//! [[display]]
+//! id = "Dell Inc. DELL U2720Q 4XKD123"   # make, model, serial (or the connector, "HDMI-A-1")
+//! enabled = true
+//! width = 3840                  # the mode; leave out for the screen's preferred one
+//! height = 2160
+//! refresh = 60.0                # Hz
+//! x = 0                         # position, in logical pixels
+//! y = 0
+//! scale = 2.0
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub idle: Idle,
+    #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
+    pub displays: Vec<Display>,
+}
+
+/// What happens when no one touches the keyboard, pointer or touchpad.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Idle {
+    /// Seconds before the session locks; 0 never.
+    pub lock_after: u64,
+    /// Seconds before the screens turn off; 0 never.
+    pub screen_off_after: u64,
+    /// Seconds before the screens turn off once locked; 0 never.
+    pub screen_off_when_locked: u64,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Idle { lock_after: 300, screen_off_after: 600, screen_off_when_locked: 60 }
+    }
+}
+
+/// Seconds to a duration, 0 meaning never.
+pub fn after(secs: u64) -> Option<Duration> {
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// One screen's arrangement, remembered by which screen it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    /// Make, model and serial number (so the same screen is recognised on
+    /// any port), or the connector name when the screen doesn't say.
+    pub id: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Hz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Settings {
+    /// The saved arrangement for a screen: by make/model/serial, else by
+    /// connector name.
+    pub fn display(&self, id: &str, connector: &str) -> Option<&Display> {
+        self.displays.iter().find(|d| d.id == id).or_else(|| self.displays.iter().find(|d| d.id == connector))
+    }
+
+    pub fn parse(text: &str) -> Result<Settings, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+/// Where the file lives.
+pub fn path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("brasa").join("settings.toml")
+}
+
+/// Read the settings: defaults when there is no file; defaults and the reason
+/// when it can't be read.
+pub fn load_from(path: &Path) -> (Settings, Option<String>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match Settings::parse(&text) {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(format!("{}: {e}", path.display()))),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
+        Err(e) => (Settings::default(), Some(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Write the settings in one go (a reader never sees half a file).
+pub fn save_to(path: &Path, settings: &Settings) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("toml.new");
+    std::fs::write(&tmp, settings.to_toml())?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Notices when the file changes (checked by modification time, cheaply).
+pub struct Watch {
+    path: PathBuf,
+    seen: Option<SystemTime>,
+}
+
+impl Watch {
+    pub fn new(path: PathBuf) -> Self {
+        let seen = modified(&path);
+        Watch { path, seen }
+    }
+
+    /// Has the file changed (appeared, gone, rewritten) since last asked?
+    pub fn changed(&mut self) -> bool {
+        let now = modified(&self.path);
+        let changed = now != self.seen;
+        self.seen = now;
+        changed
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_is_all_defaults() {
+        assert_eq!(Settings::parse("").unwrap(), Settings::default());
+        assert_eq!(Settings::default().idle.lock_after, 300);
+    }
+
+    #[test]
+    fn reads_what_it_writes() {
+        let s = Settings {
+            idle: Idle { lock_after: 120, screen_off_after: 0, screen_off_when_locked: 30 },
+            displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
+        };
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+    }
+
+    #[test]
+    fn partial_settings_keep_the_other_defaults() {
+        let s = Settings::parse("[idle]\nlock_after = 60\n\n[[display]]\nid = \"HDMI-A-1\"\nscale = 1.5\n").unwrap();
+        assert_eq!(s.idle.lock_after, 60);
+        assert_eq!(s.idle.screen_off_after, 600);
+        assert!(s.displays[0].enabled);
+        assert_eq!(s.display("Some Screen", "HDMI-A-1").and_then(|d| d.scale), Some(1.5));
+        assert!(s.display("Some Screen", "DP-1").is_none());
+        assert_eq!(after(0), None);
+    }
+
+    #[test]
+    fn broken_file_is_reported_not_fatal() {
+        assert!(Settings::parse("[idle\nlock_after =").is_err());
+    }
+
+    #[test]
+    fn saves_and_notices_changes() {
+        let dir = std::env::temp_dir().join(format!("brasa-config-test-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let mut watch = Watch::new(path.clone());
+        assert!(!watch.changed());
+        save_to(&path, &Settings::default()).unwrap();
+        assert!(watch.changed());
+        assert_eq!(load_from(&path).0, Settings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

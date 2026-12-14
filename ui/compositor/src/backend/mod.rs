@@ -62,3 +62,49 @@ pub fn change_vt(state: &mut Brasa, vt: i32) {
         u.change_vt(vt);
     }
 }
+
+/// Every connected screen, for display tools (wlr-output-management).
+pub fn heads(state: &Brasa) -> Vec<crate::output_management::HeadState> {
+    match &state.backend {
+        Backend::Udev(_) => udev::heads(state),
+        // Nested: the one window, as it is; it can't be changed from here.
+        _ => state
+            .space
+            .outputs()
+            .map(|o| {
+                let mode = o.current_mode();
+                crate::output_management::HeadState {
+                    name: o.name(),
+                    description: o.description(),
+                    make: o.physical_properties().make,
+                    model: o.physical_properties().model,
+                    serial: String::new(),
+                    size_mm: (0, 0),
+                    modes: mode.map(|m| crate::output_management::ModeState { width: m.size.w, height: m.size.h, refresh: m.refresh, preferred: true }).into_iter().collect(),
+                    enabled: true,
+                    current: mode.map(|_| 0),
+                    position: state.space.output_geometry(o).map(|g| (g.loc.x, g.loc.y)).unwrap_or((0, 0)),
+                    scale: o.current_scale().fractional_scale(),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Change screens (see `udev::apply_heads`).
+pub fn apply_heads(state: &mut Brasa, changes: &[crate::output_management::HeadChange], test_only: bool) -> Result<(), String> {
+    match &state.backend {
+        Backend::Udev(_) => udev::apply_heads(state, changes, test_only),
+        _ => {
+            crate::output_management::check(&heads(state), changes)?;
+            if test_only { Ok(()) } else { Err("a nested window's screen can't be changed".into()) }
+        }
+    }
+}
+
+/// Screens on or off (idle).
+pub fn set_screens_on(state: &mut Brasa, on: bool) {
+    if let Backend::Udev(_) = &state.backend {
+        udev::set_power(state, on);
+    }
+}

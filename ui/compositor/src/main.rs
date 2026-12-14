@@ -9,14 +9,17 @@
 mod backend;
 mod blur;
 mod lock;
+mod output_management;
 mod config;
 mod cursor;
 mod decor;
+mod edid;
 mod foreign_toplevel;
 mod grabs;
 mod idle;
 mod input;
 mod render;
+mod settings;
 mod shell;
 mod state;
 mod theme;
@@ -87,11 +90,13 @@ fn main() {
         crate::spawn(cmd, &state.socket_name);
     }
 
-    // Twice a second: start the lock screen again if it died while locked, and
-    // lock after idle.
+    // Twice a second: re-read the settings if they changed, start the lock
+    // screen again if it died while locked, and lock or turn the screens off
+    // after idle.
     let _ = event_loop.handle().insert_source(
         smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500)),
         |_, _, state| {
+            crate::settings::check(state);
             crate::lock::check(state);
             crate::idle::check(state);
             smithay::reexports::calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(500))
@@ -155,7 +160,7 @@ fn start_xwayland(socket: &OsStr) {
 /// Tell D-Bus and systemd where the display is, so apps started by them (portals,
 /// notifications, anything activated on demand) can reach it.
 fn export_environment() {
-    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS", "KINDLING_MODE"];
+    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS", "KINDLING_MODE", "ICED_BACKEND"];
     let present: Vec<&str> = vars.iter().copied().filter(|v| std::env::var_os(v).is_some()).collect();
     let ok = Command::new("dbus-update-activation-environment").arg("--systemd").args(&present).status();
     if ok.map(|s| !s.success()).unwrap_or(true) {

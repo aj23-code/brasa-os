@@ -54,6 +54,8 @@ impl SessionLockHandler for Brasa {
         tracing::info!("session locked");
         self.lock.locked = true;
         self.lock.gone_since = None;
+        // The screens turn off a while after locking (settings: idle).
+        self.idle.activity();
         // Nothing but the lock screen gets input from here on.
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());

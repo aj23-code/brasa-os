@@ -119,6 +119,11 @@ pub struct Brasa {
     pub idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
     /// When the person last did anything, for locking after idle.
     pub idle: crate::idle::IdleState,
+    /// Brasa's settings file, and a watch on it.
+    pub settings: brasa_config::Settings,
+    pub settings_watch: brasa_config::Watch,
+    /// Display settings for tools (wlr-output-management).
+    pub output_management: crate::output_management::OutputManagementState,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -183,6 +188,8 @@ impl Brasa {
         // Any client may lock the session (and only it can unlock again).
         let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let idle_inhibit_state = smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
+        let (settings, settings_watch) = crate::settings::load();
+        let output_management = crate::output_management::OutputManagementState::new(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         let xkb = XkbConfig {
@@ -238,6 +245,9 @@ impl Brasa {
             lock: Default::default(),
             idle_inhibit_state,
             idle: Default::default(),
+            settings,
+            settings_watch,
+            output_management,
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),

@@ -11,6 +11,8 @@ Usage: tools/vnc-input.py ACTION...
   key NAME           press a key: Return, Escape, Tab, BackSpace, Up, Down, ...
                      or a combination: Super+Return, Control+c
   sleep SEC          wait
+  resize W H         ask for a screen size (VNC SetDesktopSize); QEMU also turns
+                     on a virtual GPU's extra output this way (BRASA_VM_SCREENS=2)
 Example: tools/vnc-input.py click 20 14 sleep 1 type hello key Return
 Env: BRASA_VNC_PORT (default 5900)
 """
@@ -28,7 +30,7 @@ KEYS = {
 }
 
 
-def connect(port):
+def connect(port, resize=False):
     s = socket.create_connection(("127.0.0.1", port), timeout=10)
     version = s.recv(12)
     if not version.startswith(b"RFB "):
@@ -48,9 +50,11 @@ def connect(port):
     width, height = struct.unpack(">HH", head[:4])
     name_len = struct.unpack(">I", head[20:24])[0]
     s.recv(name_len)
-    # SetEncodings: raw, plus QEMU's pointer-type-change so it knows the
-    # pointer is absolute.
-    s.sendall(struct.pack(">BxH", 2, 2) + struct.pack(">ii", 0, -257))
+    # SetEncodings: raw, QEMU's pointer-type-change so it knows the pointer
+    # is absolute, and (only when resizing: it makes QEMU drop the next key
+    # release) extended desktop size, so it accepts resize requests.
+    encodings = [0, -257] + ([-308] if resize else [])
+    s.sendall(struct.pack(">BxH", 2, len(encodings)) + struct.pack(f">{len(encodings)}i", *encodings))
     return s, width, height
 
 
@@ -70,7 +74,7 @@ def key(s, sym):
 
 
 def main(args):
-    s, _, _ = connect(int(os.environ.get("BRASA_VNC_PORT", "5900")))
+    s, _, _ = connect(int(os.environ.get("BRASA_VNC_PORT", "5900")), resize="resize" in args)
     x = y = 0
     i = 0
     while i < len(args):
@@ -101,6 +105,10 @@ def main(args):
             for m in reversed(mods):
                 s.sendall(struct.pack(">BBxxI", 4, 0, KEYS[m]))
             i += 2
+        elif a == "resize":
+            w, h = int(args[i + 1]), int(args[i + 2])
+            s.sendall(struct.pack(">BxHHBx", 251, w, h, 1) + struct.pack(">IHHHHI", 0, 0, 0, w, h, 0))
+            i += 3
         elif a == "sleep":
             time.sleep(float(args[i + 1]))
             i += 2

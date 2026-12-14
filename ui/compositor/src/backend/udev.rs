@@ -29,7 +29,7 @@ use smithay::{
     output::{Mode as WlMode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{timer::{TimeoutAction, Timer}, EventLoop, RegistrationToken},
-        drm::control::{connector, crtc, Device as _, ModeTypeFlags},
+        drm::control::{connector, crtc, Device as _, Mode as DrmMode, ModeTypeFlags},
         input::{DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_server::backend::GlobalId,
@@ -41,6 +41,8 @@ use tracing::{error, info, warn};
 
 use crate::{
     backend::Backend,
+    edid,
+    output_management::{self, HeadChange, HeadState, ModeState},
     render::{self, OutputElement, Scene},
     state::Brasa,
 };
@@ -68,15 +70,90 @@ struct Gpu {
     renderer: GlesRenderer,
     manager: Manager,
     outputs: HashMap<crtc::Handle, OutputSurface>,
+    /// Connected screens that are turned off (in settings, or by a display tool).
+    off: Vec<Head>,
     _token: RegistrationToken,
+}
+
+/// A connected screen: which it is and what it can show.
+#[derive(Clone, Debug)]
+struct Head {
+    connector: connector::Handle,
+    /// The connector's name, e.g. "HDMI-A-1".
+    name: String,
+    identity: edid::Identity,
+    size_mm: (u32, u32),
+    subpixel: smithay::output::Subpixel,
+    modes: Vec<DrmMode>,
+    /// The display controllers that can drive it.
+    crtcs: Vec<crtc::Handle>,
+    /// While turned off: how it was, so turning it on puts it back (its
+    /// panels included, which stay attached to the same output).
+    kept: Option<Kept>,
+}
+
+#[derive(Clone, Debug)]
+struct Kept {
+    output: Output,
+    mode: DrmMode,
+    scale: f64,
+    position: (i32, i32),
+}
+
+impl Head {
+    /// How Brasa's settings know this screen.
+    fn id(&self) -> String {
+        let id = self.identity.id();
+        if id.is_empty() { self.name.clone() } else { id }
+    }
+
+    fn preferred(&self) -> DrmMode {
+        self.modes.iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).copied().unwrap_or(self.modes[0])
+    }
+
+    fn mode_states(&self) -> Vec<ModeState> {
+        self.modes
+            .iter()
+            .map(|m| {
+                let wl = WlMode::from(*m);
+                ModeState { width: wl.size.w, height: wl.size.h, refresh: wl.refresh, preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED) }
+            })
+            .collect()
+    }
+
+    /// The mode matching a request (see `output_management::find_mode`).
+    fn find_mode(&self, wanted: (i32, i32, i32)) -> Option<DrmMode> {
+        output_management::find_mode(&self.mode_states(), wanted).map(|i| self.modes[i])
+    }
+
+    fn state(&self, enabled: bool) -> HeadState {
+        let description = [self.identity.make.as_str(), self.identity.model.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+        HeadState {
+            name: self.name.clone(),
+            description: if description.is_empty() { self.name.clone() } else { format!("{description} ({})", self.name) },
+            make: self.identity.make.clone(),
+            model: self.identity.model.clone(),
+            serial: self.identity.serial.clone(),
+            size_mm: (self.size_mm.0 as i32, self.size_mm.1 as i32),
+            modes: self.mode_states(),
+            enabled,
+            current: None,
+            position: (0, 0),
+            scale: 1.0,
+        }
+    }
 }
 
 struct OutputSurface {
     output: Output,
-    connector: connector::Handle,
+    head: Head,
     drm: Surface,
     global: GlobalId,
     redraw: Redraw,
+    /// Turned off while idle (DPMS): nothing is drawn.
+    dark: bool,
+    /// The next frame repaints everything (after waking).
+    repaint_all: bool,
 }
 
 /// Where an output is in its draw cycle.
@@ -264,33 +341,58 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
     // out damage tracking when something looks stale.
     let full_redraw = software || std::env::var_os("BRASA_FULL_REDRAW").is_some();
     let no_planes = software || std::env::var_os("BRASA_NO_PLANES").is_some();
-    data.gpu = Some(Gpu { node, full_redraw, no_planes, software, renderer, manager, outputs: HashMap::new(), _token: token });
+    data.gpu = Some(Gpu { node, full_redraw, no_planes, software, renderer, manager, outputs: HashMap::new(), off: Vec::new(), _token: token });
     scan_connectors(state);
     Ok(())
 }
 
-/// Set up newly connected screens and drop unplugged ones.
+/// The screen's EDID, if the connector has one.
+fn read_edid(device: &impl smithay::reexports::drm::control::Device, handle: connector::Handle) -> Option<edid::Identity> {
+    let props = device.get_properties(handle).ok()?;
+    let (ids, values) = props.as_props_and_values();
+    ids.iter().zip(values).find_map(|(id, value)| {
+        let info = device.get_property(*id).ok()?;
+        if info.name().to_str() != Ok("EDID") || *value == 0 {
+            return None;
+        }
+        edid::parse(&device.get_property_blob(*value).ok()?)
+    })
+}
+
+/// Set up newly connected screens and drop unplugged ones. New screens get
+/// their saved arrangement from Brasa's settings, else their preferred mode
+/// to the right of the others.
 fn scan_connectors(state: &mut Brasa) {
     let dh = state.display_handle.clone();
+    let settings = state.settings.clone();
     let Backend::Udev(data) = &mut state.backend else { return };
     let Some(gpu) = &mut data.gpu else { return };
     let Ok(res) = gpu.manager.device().resource_handles() else { return };
 
-    let mut connected = Vec::new();
-    for &handle in res.connectors() {
-        let Ok(info) = gpu.manager.device().get_connector(handle, true) else { continue };
-        if info.state() == connector::State::Connected && !info.modes().is_empty() {
-            connected.push(info);
+    let mut connected: Vec<Head> = Vec::new();
+    {
+        let device = gpu.manager.device();
+        for &handle in res.connectors() {
+            let Ok(info) = device.get_connector(handle, true) else { continue };
+            if info.state() != connector::State::Connected || info.modes().is_empty() {
+                continue;
+            }
+            let crtcs = info.encoders().iter().filter_map(|e| device.get_encoder(*e).ok()).flat_map(|e| res.filter_crtcs(e.possible_crtcs())).collect();
+            connected.push(Head {
+                connector: handle,
+                name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
+                identity: read_edid(device, handle).unwrap_or_default(),
+                size_mm: info.size().unwrap_or((0, 0)),
+                subpixel: info.subpixel().into(),
+                modes: info.modes().to_vec(),
+                crtcs,
+                kept: None,
+            });
         }
     }
 
     // Unplugged.
-    let gone: Vec<crtc::Handle> = gpu
-        .outputs
-        .iter()
-        .filter(|(_, s)| !connected.iter().any(|c| c.handle() == s.connector))
-        .map(|(c, _)| *c)
-        .collect();
+    let gone: Vec<crtc::Handle> = gpu.outputs.iter().filter(|(_, s)| !connected.iter().any(|c| c.connector == s.head.connector)).map(|(c, _)| *c).collect();
     let mut removed = Vec::new();
     for crtc in gone {
         if let Some(s) = gpu.outputs.remove(&crtc) {
@@ -299,94 +401,218 @@ fn scan_connectors(state: &mut Brasa) {
             removed.push(s.output);
         }
     }
+    gpu.off.retain(|h| connected.iter().any(|c| c.connector == h.connector));
 
-    // Plugged in: pick a display controller and mode for each new screen...
-    let mut plans = Vec::new();
-    {
-        let device = gpu.manager.device();
-        for info in connected {
-            if gpu.outputs.values().any(|s| s.connector == info.handle()) {
-                continue;
-            }
-            let used: Vec<crtc::Handle> = gpu.outputs.keys().copied().chain(plans.iter().map(|(_, c, _, _)| *c)).collect();
-            let crtc = info
-                .encoders()
-                .iter()
-                .filter_map(|e| device.get_encoder(*e).ok())
-                .flat_map(|e| res.filter_crtcs(e.possible_crtcs()))
-                .find(|c| !used.contains(c));
-            let Some(crtc) = crtc else {
-                warn!("no free display controller for {:?}", info.interface());
-                continue;
-            };
-            let mode = info
-                .modes()
-                .iter()
-                .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-                .copied()
-                .unwrap_or(info.modes()[0]);
-            let planes = device.planes(&crtc).ok();
-            plans.push((info, crtc, mode, planes));
-        }
+    // Plugged in: on or off as saved (but never every screen off).
+    let new: Vec<Head> = connected.into_iter().filter(|h| !gpu.outputs.values().any(|s| s.head.connector == h.connector) && !gpu.off.iter().any(|o| o.connector == h.connector)).collect();
+    let (mut on, mut off): (Vec<Head>, Vec<Head>) = new.into_iter().partition(|h| settings.display(&h.id(), &h.name).map(|d| d.enabled).unwrap_or(true));
+    if gpu.outputs.is_empty() && on.is_empty() && !off.is_empty() {
+        on.push(off.remove(0));
     }
-
-    // ...then set each one up.
-    let mut added = Vec::new();
-    for (info, crtc, mode, planes) in plans {
-        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
-        let (phys_w, phys_h) = info.size().unwrap_or((0, 0));
-        let output = Output::new(
-            name.clone(),
-            PhysicalProperties { size: (phys_w as i32, phys_h as i32).into(), subpixel: info.subpixel().into(), make: "Unknown".into(), model: "Unknown".into() },
-        );
-        let wl_mode = WlMode::from(mode);
-        let scale = pick_scale(wl_mode.size.w, phys_w);
-        let global = output.create_global::<Brasa>(&dh);
-        output.set_preferred(wl_mode);
-        output.change_current_state(Some(wl_mode), None, Some(Scale::Integer(scale)), None);
-        let drm = gpu.manager.initialize_output::<_, OutputElement>(
-            crtc,
-            mode,
-            &[info.handle()],
-            &output,
-            planes,
-            &mut gpu.renderer,
-            &DrmOutputRenderElements::default(),
-        );
-        match drm {
-            Ok(drm) => {
-                if std::env::var_os("BRASA_DEBUG_DAMAGE").is_some() {
-                    // Tint everything that gets repainted, to see the damage.
-                    drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
-                }
-                info!(output = name, size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
-                gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), connector: info.handle(), drm, global, redraw: Redraw::Idle });
-                added.push(output);
-            }
-            Err(err) => {
-                warn!(output = name, "could not set up the screen: {err}");
-                dh.remove_global::<Brasa>(global);
-            }
-        }
+    for h in &off {
+        info!(output = h.name, "screen connected, kept off as saved");
     }
+    gpu.off.extend(off);
 
     for output in removed {
         state.space.unmap_output(&output);
     }
-    // New screens go to the right of the others.
-    for output in added {
-        let x: i32 = state.space.outputs().filter_map(|o| state.space.output_geometry(o)).map(|g| g.loc.x + g.size.w).max().unwrap_or(0);
-        output.change_current_state(None, None, None, Some((x, 0).into()));
-        state.space.map_output(&output, (x, 0));
+    for head in on {
+        let saved = settings.display(&head.id(), &head.name).cloned();
+        let wanted = saved.as_ref().and_then(|d| Some((d.width? as i32, d.height? as i32, d.refresh.map(|r| (r * 1000.0).round() as i32).unwrap_or(0))));
+        let mode = wanted.and_then(|w| head.find_mode(w));
+        let scale = saved.as_ref().and_then(|d| d.scale).filter(|s| output_management::SCALES.contains(s));
+        let position = saved.as_ref().and_then(|d| Some((d.x?, d.y?)));
+        enable(state, head, mode, scale, position);
     }
-    // Start the pointer in the middle of the first screen.
+    screens_changed(state);
+}
+
+/// Smithay's scale for a number: whole numbers stay whole.
+fn scale_of(scale: f64) -> Scale {
+    if scale.fract() == 0.0 { Scale::Integer(scale as i32) } else { Scale::Fractional(scale) }
+}
+
+/// Turn a screen on: a display controller, the mode, a wl_output, and a place
+/// in the layout. What isn't given is as it was before it was turned off,
+/// else the preferred mode, the scale for its density, and to the right of
+/// the others.
+fn enable(state: &mut Brasa, mut head: Head, mode: Option<DrmMode>, scale: Option<f64>, position: Option<(i32, i32)>) -> bool {
+    let kept = head.kept.take();
+    let mode = mode.or(kept.as_ref().map(|k| k.mode)).unwrap_or_else(|| head.preferred());
+    let scale = scale.or(kept.as_ref().map(|k| k.scale)).unwrap_or_else(|| pick_scale(WlMode::from(mode).size.w, head.size_mm.0) as f64);
+    let position = position.or(kept.as_ref().map(|k| k.position));
+    let dh = state.display_handle.clone();
+    let Backend::Udev(data) = &mut state.backend else { return false };
+    let Some(gpu) = &mut data.gpu else { return false };
+    let Some(crtc) = head.crtcs.iter().copied().find(|c| !gpu.outputs.contains_key(c)) else {
+        warn!(output = head.name, "no free display controller");
+        gpu.off.push(head);
+        return false;
+    };
+    let planes = gpu.manager.device().planes(&crtc).ok();
+    let make = if head.identity.make.is_empty() { "Unknown".into() } else { head.identity.make.clone() };
+    let model = if head.identity.model.is_empty() { "Unknown".into() } else { head.identity.model.clone() };
+    let output = kept.map(|k| k.output).unwrap_or_else(|| Output::new(head.name.clone(), PhysicalProperties { size: (head.size_mm.0 as i32, head.size_mm.1 as i32).into(), subpixel: head.subpixel, make, model }));
+    let wl_mode = WlMode::from(mode);
+    let global = output.create_global::<Brasa>(&dh);
+    output.set_preferred(WlMode::from(head.preferred()));
+    output.change_current_state(Some(wl_mode), None, Some(scale_of(scale)), None);
+    let drm = gpu.manager.initialize_output::<_, OutputElement>(crtc, mode, &[head.connector], &output, planes, &mut gpu.renderer, &DrmOutputRenderElements::default());
+    match drm {
+        Ok(drm) => {
+            if std::env::var_os("BRASA_DEBUG_DAMAGE").is_some() {
+                // Tint everything that gets repainted, to see the damage.
+                drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
+            }
+            info!(output = head.name, id = head.id(), size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
+            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false });
+        }
+        Err(err) => {
+            warn!(output = head.name, "could not set up the screen: {err}");
+            dh.remove_global::<Brasa>(global);
+            gpu.off.push(head);
+            return false;
+        }
+    }
+    let (x, y) = position.unwrap_or_else(|| {
+        let right = state.space.outputs().filter(|o| *o != &output).filter_map(|o| state.space.output_geometry(o)).map(|g| g.loc.x + g.size.w).max().unwrap_or(0);
+        (right, 0)
+    });
+    output.change_current_state(None, None, None, Some((x, y).into()));
+    state.space.map_output(&output, (x, y));
+    true
+}
+
+/// Turn a screen off (it stays listed, so it can be turned on again).
+fn disable(state: &mut Brasa, name: &str) {
+    let dh = state.display_handle.clone();
+    let Backend::Udev(data) = &mut state.backend else { return };
+    let Some(gpu) = &mut data.gpu else { return };
+    let Some(crtc) = gpu.outputs.iter().find(|(_, s)| s.head.name == name).map(|(c, _)| *c) else { return };
+    let Some(s) = gpu.outputs.remove(&crtc) else { return };
+    let _ = s.drm.with_compositor(|c| c.clear());
+    dh.remove_global::<Brasa>(s.global.clone());
+    info!(output = name, "screen turned off");
+    let output = s.output.clone();
+    let mut head = s.head.clone();
+    head.kept = Some(Kept {
+        output: output.clone(),
+        mode: s.head.modes.iter().copied().find(|m| Some(WlMode::from(*m)) == output.current_mode()).unwrap_or_else(|| s.head.preferred()),
+        scale: output.current_scale().fractional_scale(),
+        position: (output.current_location().x, output.current_location().y),
+    });
+    gpu.off.push(head);
+    drop(s);
+    state.space.unmap_output(&output);
+}
+
+/// After screens were added, removed or rearranged: keep the pointer on a
+/// screen, lay out panels and windows again, tell display tools.
+fn screens_changed(state: &mut Brasa) {
     if let Some(geo) = state.space.outputs().next().and_then(|o| state.space.output_geometry(o)) {
         let p = state.pointer.current_location();
-        if !geo.to_f64().contains(p) || p == (0.0, 0.0).into() {
+        let on_a_screen = state.space.outputs().filter_map(|o| state.space.output_geometry(o)).any(|g| g.to_f64().contains(p));
+        if !on_a_screen || p == (0.0, 0.0).into() {
             state.pointer.set_location(geo.to_f64().loc + geo.size.to_f64().to_point().downscale(2.0));
         }
     }
     crate::shell::outputs_changed(state);
+    output_management::refresh(state);
+}
+
+/// Every connected screen, on or off, for display tools.
+pub fn heads(state: &Brasa) -> Vec<HeadState> {
+    let Backend::Udev(u) = &state.backend else { return Vec::new() };
+    let Some(gpu) = &u.gpu else { return Vec::new() };
+    let mut heads: Vec<HeadState> = gpu
+        .outputs
+        .values()
+        .map(|s| {
+            let mut h = s.head.state(true);
+            let current = s.output.current_mode();
+            h.current = s.head.modes.iter().position(|m| Some(WlMode::from(*m)) == current);
+            h.position = state.space.output_geometry(&s.output).map(|g| (g.loc.x, g.loc.y)).unwrap_or((0, 0));
+            h.scale = s.output.current_scale().fractional_scale();
+            h
+        })
+        .chain(gpu.off.iter().map(|h| h.state(false)))
+        .collect();
+    heads.sort_by(|a, b| a.name.cmp(&b.name));
+    heads
+}
+
+/// Change screens: on or off, mode, position, scale. Checked first; with
+/// `test_only` nothing changes.
+pub fn apply_heads(state: &mut Brasa, changes: &[HeadChange], test_only: bool) -> Result<(), String> {
+    output_management::check(&heads(state), changes)?;
+    if test_only {
+        return Ok(());
+    }
+    for c in changes.iter().filter(|c| !c.enabled) {
+        disable(state, &c.name);
+    }
+    let mut problems = Vec::new();
+    for c in changes.iter().filter(|c| c.enabled) {
+        let Backend::Udev(u) = &mut state.backend else { break };
+        let Some(gpu) = &mut u.gpu else { break };
+        // Off: turn it on as asked.
+        if let Some(i) = gpu.off.iter().position(|h| h.name == c.name) {
+            let head = gpu.off.remove(i);
+            let mode = c.mode.and_then(|m| head.find_mode(m));
+            if !enable(state, head, mode, c.scale, c.position) {
+                problems.push(format!("{} could not be turned on", c.name));
+            }
+            continue;
+        }
+        // On: change what was asked.
+        let Some((&crtc, s)) = gpu.outputs.iter().find(|(_, s)| s.head.name == c.name) else { continue };
+        let output = s.output.clone();
+        if let Some(mode) = c.mode.and_then(|m| s.head.find_mode(m)) {
+            if output.current_mode() != Some(WlMode::from(mode)) {
+                match gpu.manager.use_mode::<_, OutputElement>(&crtc, mode, &mut gpu.renderer, &DrmOutputRenderElements::default()) {
+                    Ok(()) => {
+                        output.change_current_state(Some(WlMode::from(mode)), None, None, None);
+                        info!(output = c.name, size = ?WlMode::from(mode).size, "mode changed");
+                    }
+                    Err(err) => problems.push(format!("{}: {err}", c.name)),
+                }
+            }
+        }
+        if let Some(scale) = c.scale {
+            output.change_current_state(None, None, Some(scale_of(scale)), None);
+        }
+        if let Some((x, y)) = c.position {
+            output.change_current_state(None, None, None, Some((x, y).into()));
+            state.space.map_output(&output, (x, y));
+        }
+    }
+    screens_changed(state);
+    state.queue_redraw_all();
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// Screens on or off (idle): off clears each display controller (DPMS off);
+/// on repaints everything.
+pub fn set_power(state: &mut Brasa, on: bool) {
+    let Backend::Udev(u) = &mut state.backend else { return };
+    let Some(gpu) = &mut u.gpu else { return };
+    for s in gpu.outputs.values_mut() {
+        if on {
+            s.dark = false;
+            s.repaint_all = true;
+            s.redraw = Redraw::Idle;
+        } else if !s.dark {
+            s.dark = true;
+            if let Err(err) = s.drm.with_compositor(|c| c.clear()) {
+                warn!(output = s.head.name, "could not turn the screen off: {err}");
+            }
+        }
+    }
+    info!(on, "screens");
+    if on {
+        state.queue_redraw_all();
+    }
 }
 
 /// 2x on high-density screens (above ~180 dpi), 1x otherwise.
@@ -424,8 +650,14 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
         if s.redraw != Redraw::Queued {
             return;
         }
-        s.output.clone()
+        (s.output.clone(), s.dark)
     };
+    let (output, dark) = output;
+    if dark {
+        // Off while idle: draw nothing until woken.
+        set_redraw(state, crtc, Redraw::Idle);
+        return;
+    }
     if !state.backend_active() {
         set_redraw(state, crtc, Redraw::Idle);
         return;
@@ -441,7 +673,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     let clear = render::clear_color(theme);
-    if gpu.full_redraw {
+    if gpu.full_redraw || std::mem::take(&mut surface.repaint_all) {
         // A fresh full-screen backdrop each frame makes the whole frame count as
         // changed, so nothing relies on buffer ages.
         elements.push(render::full_damage_backdrop(&output, clear));
@@ -449,6 +681,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     // Software GPUs: compose everything into one buffer (no cursor or overlay
     // planes, no direct scanout of client buffers).
     let flags = if gpu.no_planes { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    let started = std::time::Instant::now();
     let result = surface.drm.render_frame(&mut gpu.renderer, &elements, clear, flags);
     if debug_frames() {
         let outcome = match &result {
@@ -459,6 +692,11 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
         info!(elements = elements.len(), outcome, "frame");
     }
     let render_states = result.as_ref().ok().map(|f| f.states.clone());
+    // A slow frame holds up input too (keys arrive late, and repeat).
+    let took = started.elapsed();
+    if took > Duration::from_millis(50) {
+        warn!(output = surface.head.name, ?took, "slow frame");
+    }
     let next = match result {
         Ok(frame) if !frame.is_empty => match surface.drm.queue_frame(()) {
             Ok(()) => Redraw::Waiting { again: false },

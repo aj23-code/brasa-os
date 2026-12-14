@@ -1,0 +1,10 @@
+[package]
+name = "brasa-config"
+description = "Brasa's settings file (~/.config/brasa/settings.toml): read by the compositor and shell, written by Settings"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

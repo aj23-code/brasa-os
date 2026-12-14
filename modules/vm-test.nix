@@ -1,7 +1,7 @@
 # Settings for the QEMU test VM only (`system.build.vm`, see vm.sh). Everything
 # here sits under virtualisation.vmVariant, so a real install gets none of it:
 # no test password, no autologin, no Kindling test panels.
-{ config, lib, brasaPkgs, ... }:
+{ config, lib, pkgs, brasaPkgs, ... }:
 {
   virtualisation.vmVariant = {
     virtualisation = {
@@ -104,17 +104,19 @@
         dhcp-range = [ "10.42.0.10,10.42.0.100,12h" "10.43.0.10,10.43.0.100,12h" ];
       };
     };
-    brasa.compositor.startup = [
+    brasa.compositor.panels = [
       "kindling-panel-test bar"
       "kindling-panel-test dock"
       "kindling-panel-test notifications"
-      "foot"
     ];
+    brasa.compositor.startup = [ "foot" ];
 
     # Kindling test panels on Plasma: the menu bar, the dock (above Plasma's own
     # panel) and the component gallery. (Plasma reads these; the Brasa session
     # starts brasa.compositor.startup instead.)
-    environment.systemPackages = [ brasaPkgs.brasa-ui ];
+    # wlr-randr changes the Brasa session's screens from a terminal
+    # (wlr-output-management) until Settings has a Displays page.
+    environment.systemPackages = [ brasaPkgs.brasa-ui ] ++ lib.optional (config.brasa.session == "brasa") pkgs.wlr-randr;
     environment.etc = {
       "xdg/autostart/kindling-bar.desktop".text = ''
         [Desktop Entry]

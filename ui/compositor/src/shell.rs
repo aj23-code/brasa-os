@@ -539,6 +539,8 @@ pub fn layers_changed(state: &mut Brasa, output: &Output) {
 /// An output appeared, changed mode or went away: keep every window reachable
 /// and refit full-screen ones.
 pub fn outputs_changed(state: &mut Brasa) {
+    // Which windows are on which screen, as of now (a screen may just have gone).
+    state.space.refresh();
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
     for output in &outputs {
         layer_map_for_output(output).arrange();

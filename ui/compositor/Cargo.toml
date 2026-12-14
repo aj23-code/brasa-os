@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # Colours, radii and type sizes come from Kindling's tokens, so windows match the shell.
 kindling = { path = "../kindling" }
+# Brasa's settings file: idle times and saved display arrangements.
+brasa-config = { path = "../config" }
 iced.workspace = true
 bitflags = "2"
 tracing = "0.1"

@@ -1,6 +1,9 @@
-//! Lock after idle: when no one has touched the keyboard, pointer or touchpad
-//! for `BRASA_LOCK_AFTER` seconds (default 300; 0 never), the session locks
-//! through logind, the same way as Super+L and the bar's Lock screen item.
+//! Idle: when no one has touched the keyboard, pointer or touchpad for a
+//! while, the session locks through logind (the same way as Super+L and the
+//! bar's Lock screen item), and later the screens turn off; any input turns
+//! them on again. The times come from Brasa's settings (`[idle]`: lock after
+//! 5 minutes, screens off after 10, or 1 minute once locked);
+//! `BRASA_LOCK_AFTER` (seconds, 0 never) overrides the lock time.
 //!
 //! Apps keep the screen awake while they show something worth watching (a
 //! video, a slideshow) with the idle-inhibit protocol; that counts only while
@@ -16,31 +19,27 @@ use smithay::{
 
 use crate::state::Brasa;
 
-/// Default time without input before the session locks.
-const DEFAULT_LOCK_AFTER: Duration = Duration::from_secs(5 * 60);
-
 pub struct IdleState {
     /// The last keyboard, pointer, touchpad or touch input.
     pub last_activity: Instant,
-    /// Lock after this long without input; `None` never.
-    pub lock_after: Option<Duration>,
+    /// `BRASA_LOCK_AFTER`, if set: overrides the saved lock time.
+    lock_override: Option<Option<Duration>>,
     /// Surfaces asking to keep the screen awake.
     inhibitors: Vec<WlSurface>,
+    /// The screens are off.
+    pub screens_off: bool,
 }
 
 impl Default for IdleState {
     fn default() -> Self {
-        Self { last_activity: Instant::now(), lock_after: lock_after(std::env::var("BRASA_LOCK_AFTER").ok().as_deref()), inhibitors: Vec::new() }
+        Self { last_activity: Instant::now(), lock_override: lock_override(std::env::var("BRASA_LOCK_AFTER").ok().as_deref()), inhibitors: Vec::new(), screens_off: false }
     }
 }
 
-/// `BRASA_LOCK_AFTER` in seconds: unset or unreadable is the default, 0 never.
-fn lock_after(value: Option<&str>) -> Option<Duration> {
-    match value.map(|v| v.trim().parse::<u64>()) {
-        Some(Ok(0)) => None,
-        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
-        _ => Some(DEFAULT_LOCK_AFTER),
-    }
+/// `BRASA_LOCK_AFTER` in seconds (0 never); unset or unreadable: no override.
+fn lock_override(value: Option<&str>) -> Option<Option<Duration>> {
+    let secs = value?.trim().parse::<u64>().ok()?;
+    Some(brasa_config::after(secs))
 }
 
 impl IdleState {
@@ -55,7 +54,16 @@ fn due(idle_for: Duration, lock_after: Option<Duration>, locked: bool, inhibited
     !locked && !inhibited && lock_after.is_some_and(|after| idle_for >= after)
 }
 
-/// Called twice a second: lock if idle long enough.
+/// Someone used the keyboard, pointer or touchpad: turn the screens back on.
+pub fn wake(state: &mut Brasa) {
+    state.idle.activity();
+    if state.idle.screens_off {
+        state.idle.screens_off = false;
+        crate::backend::set_screens_on(state, true);
+    }
+}
+
+/// Called twice a second: lock, or turn the screens off, if idle long enough.
 pub fn check(state: &mut Brasa) {
     state.idle.inhibitors.retain(|s| s.is_alive());
     let inhibited = state.idle.inhibitors.iter().any(|s| on_screen(state, s));
@@ -64,10 +72,21 @@ pub fn check(state: &mut Brasa) {
         state.idle.activity();
         return;
     }
-    if due(state.idle.last_activity.elapsed(), state.idle.lock_after, state.lock.locked, inhibited) {
-        tracing::info!("idle for {:?}; locking", state.idle.last_activity.elapsed());
+    let idle_for = state.idle.last_activity.elapsed();
+    let lock_after = state.idle.lock_override.unwrap_or_else(|| brasa_config::after(state.settings.idle.lock_after));
+    if due(idle_for, lock_after, state.lock.locked, inhibited) {
+        tracing::info!("idle for {idle_for:?}; locking");
+        // The time to the screens turning off starts again from the lock.
         state.idle.activity();
         crate::spawn(&["loginctl".into(), "lock-session".into()], &state.socket_name);
+        return;
+    }
+    let idle = &state.settings.idle;
+    let off_after = brasa_config::after(if state.lock.locked { idle.screen_off_when_locked } else { idle.screen_off_after });
+    if !state.idle.screens_off && off_after.is_some_and(|after| idle_for >= after) {
+        tracing::info!("idle for {idle_for:?}; turning the screens off");
+        state.idle.screens_off = true;
+        crate::backend::set_screens_on(state, false);
     }
 }
 
@@ -97,11 +116,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_setting() {
-        assert_eq!(lock_after(None), Some(DEFAULT_LOCK_AFTER));
-        assert_eq!(lock_after(Some("60")), Some(Duration::from_secs(60)));
-        assert_eq!(lock_after(Some("0")), None);
-        assert_eq!(lock_after(Some("soon")), Some(DEFAULT_LOCK_AFTER));
+    fn reads_the_override() {
+        assert_eq!(lock_override(None), None);
+        assert_eq!(lock_override(Some("60")), Some(Some(Duration::from_secs(60))));
+        assert_eq!(lock_override(Some("0")), Some(None));
+        assert_eq!(lock_override(Some("soon")), None);
     }
 
     #[test]

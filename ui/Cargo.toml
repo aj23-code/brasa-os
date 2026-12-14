@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["kindling", "panel-test", "installer", "compositor", "services", "login"]
+members = ["kindling", "panel-test", "installer", "compositor", "services", "login", "config"]
 
 [workspace.package]
 edition = "2021"

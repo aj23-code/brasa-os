@@ -60,6 +60,7 @@ ui/services/              brasa-services: live system state for the shell's stat
                           Brasa's notification server (org.freedesktop.Notifications) and Bluetooth pairing agent;
                           brasa-portal (settings portal), brasa-lockd (starts the lock screen when the session locks) and
                           brasa-polkit-agent (polkit agent: starts the admin prompt)
+ui/config/                brasa-config: Brasa's settings file (~/.config/brasa/settings.toml): idle times, display arrangements
 ui/login/                 brasa-lock (lock screen: session lock, PAM), brasa-greeter (login screen on greetd) and
                           brasa-admin-prompt (password for administrator rights, through polkit's helper), one Kindling look
 ui/panel-test/            throwaway test: menu bar, dock and notification popups as layer-shell panels (pill for Spark kept), and kindling-gallery,
@@ -113,6 +114,8 @@ Known pin: `ui/Cargo.lock` holds `winit-core` and `winit-common` at `0.31.0-beta
 
 ```bash
 BRASA_VM_HOST=desktop-brasa ./vm.sh start   # boots straight into the Brasa session: test bar, dock and a terminal
+BRASA_VM_HOST=desktop-brasa BRASA_VM_SCREENS=2 ./vm.sh start   # the same with two screens (VNC ports 5900 and 5901;
+                                             # BRASA_VM_SCREEN=2 ./vm.sh shot captures the second)
 ./vm.sh log | grep brasa-compositor         # its log (the VM copies the journal to the serial console)
 ```
 
@@ -122,7 +125,11 @@ Shortcuts (Super is the Windows key): Super+Enter terminal (`BRASA_TERMINAL`, de
 
 **Lock and login:** the compositor speaks ext-session-lock-v1. While locked it draws only the lock screen's surfaces and gives them all input (shortcuts too, except console switching and Ctrl+Alt+Backspace); if the lock screen dies while locked, the screens stay blank and locked and the compositor starts it again (`BRASA_LOCKER`, default `brasa-lock`). `brasa-lock` (`ui/login`) shows the wallpaper, the time and date, and a card with the person's initial, name and a password field, on every screen; it checks the password with PAM (service `brasa-lock`) and unlocks. `brasa-lockd` (started with the session) starts it whenever logind says the session should lock: the Brasa menu's Lock screen, Super+L (both go through `loginctl lock-session`) and before sleep, which waits (a logind delay inhibitor) until the lock screen is up. Login is greetd running `brasa-greeter` inside the compositor's kiosk mode: the same look, a choice of person when there are several, and greetd starts `brasa-session` after the password; Sleep, Restart and Shut Down sit at its bottom right (through logind, allowed for the person at the computer). The test VM still logs straight in at boot; Log out shows the login screen.
 
-**Lock after idle:** after 5 minutes without keyboard, pointer or touch input the compositor locks the session through `loginctl lock-session`, like Super+L (`BRASA_LOCK_AFTER` in seconds; 0 never). Apps showing a video keep it awake with the idle-inhibit protocol, while their window is on screen. Screens don't turn off yet.
+**Settings file:** `~/.config/brasa/settings.toml` (new crate `ui/config`, `brasa-config`) holds the settings the compositor follows; Brasa's Settings app will write it. The compositor reads it at start and again within half a second of it changing; anything missing takes its default and a broken file is reported in the log and ignored. So far: `[idle]` times and `[[display]]` arrangements (the crate's docs show every key).
+
+**Idle:** after 5 minutes without keyboard, pointer or touch input the compositor locks the session through `loginctl lock-session`, like Super+L; the screens turn off after 10 minutes, or 1 minute once locked (DPMS: the display controllers are switched off), and any input turns them on again. The times are `lock_after`, `screen_off_after` and `screen_off_when_locked` under `[idle]` (seconds, 0 never); `BRASA_LOCK_AFTER` overrides the lock time. Apps showing a video keep everything awake with the idle-inhibit protocol, while their window is on screen.
+
+**Displays:** each screen is known by its make, model and serial number from its EDID (else its connector), so its arrangement follows it to any port. A newly connected screen gets its saved `[[display]]` entry (on or off, mode, position, scale), else its preferred mode to the right of the others, 2x on high-density screens; editing the file rearranges connected screens straight away. While running, display tools change screens through wlr-output-management (`wlr-randr` in the test VM, Brasa's Settings later): mode, position, scale (fractional allowed, 0.5 to 4), on and off, with `test` to check first; turning off the last screen and rotation are refused. Changes made that way aren't saved; saving is the Settings app's job. The shell's panels (`brasa.compositor.panels`: the test bar, dock and notification popups) run as systemd user services with the session (`brasa-panel-0`, ...) and start again if they exit, so a panel whose screen is turned off or unplugged comes back on another screen.
 
 **Administrator rights:** when an app needs them (`pkexec`, system settings, installing system software), polkitd asks the session's agent, `brasa-polkit-agent` (started with the session), which starts `brasa-admin-prompt` (`BRASA_ADMIN_PROMPT`): a card in the middle of the screen holding the keyboard, with the app's reason, a choice of person when several may approve, and a password field. It checks the password through polkit's own helper (`/run/polkit/agent-helper.socket`), so it never needs privileges itself; Escape or Cancel refuses, a wrong password can be retried.
 

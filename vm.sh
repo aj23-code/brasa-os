@@ -15,6 +15,8 @@
 # Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
 #        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
 #        BRASA_VM_KERNEL_PARAMS    extra kernel command line for this boot, e.g. plymouth.debug=stream:/dev/ttyS0
+#        BRASA_VM_SCREENS          1 (default) or 2: a second screen (with a GPU only), shown on VNC port +1 (5901)
+#        BRASA_VM_SCREEN           which screen `shot` and `shots` capture: 1 (default) or 2
 #        BRASA_VM_GPU              auto (default): draw with this machine's GPU through a virtual GPU (virtio-gpu:
 #                                  OpenGL via virgl, Vulkan via Venus), preferring an AMD card; none: software
 #                                  rendering (the plain virtual VGA card); or a render node such as /dev/dri/renderD129
@@ -75,7 +77,8 @@ start() {
         -e "QEMU_KERNEL_PARAMS=${BRASA_VM_KERNEL_PARAMS:-}" \
         -e "BRASA_VM_HOST=$HOST" \
         -e "BRASA_VM_RENDER=$gpu" \
-        -p "127.0.0.1:$PORT:5900" "$IMAGE" sh -c '
+        -e "BRASA_VM_SCREENS=${BRASA_VM_SCREENS:-1}" \
+        -p "127.0.0.1:$PORT:5900" -p "127.0.0.1:$((PORT + 1)):5901" "$IMAGE" sh -c '
 set -e
 # Root this VM (and the screenshot tools) so garbage collection keeps them...
 vm=$(nix build "path:/work#nixosConfigurations.$BRASA_VM_HOST.config.system.build.vm" --out-link /nix/var/nix/gcroots/brasa-vm --print-out-paths)
@@ -102,7 +105,9 @@ if [ -n "$BRASA_VM_RENDER" ]; then
     export VK_ICD_FILENAMES=$(ls "$mesa"/share/vulkan/icd.d/radeon_icd.*.json "$mesa"/share/vulkan/icd.d/intel_icd.*.json 2>/dev/null | tr "\n" ":")
     # virtio-gpu: OpenGL through virgl, Vulkan through Venus (blob memory shared
     # with the host card). egl-headless renders offscreen; VNC shows the result.
-    display="-vga none -device virtio-vga-gl,hostmem=4G,blob=true,venus=true -display egl-headless,rendernode=$BRASA_VM_RENDER -vnc 0.0.0.0:0"
+    display="-vga none -device virtio-vga-gl,id=video0,max_outputs=$BRASA_VM_SCREENS,hostmem=4G,blob=true,venus=true -display egl-headless,rendernode=$BRASA_VM_RENDER -vnc 0.0.0.0:0,display=video0,head=0"
+    # A second screen: the GPU'"'"'s second output, on its own VNC port.
+    [ "$BRASA_VM_SCREENS" = 2 ] && display="$display -vnc 0.0.0.0:1,display=video0,head=1"
 fi
 (nix-collect-garbage > /tmp/gc.log 2>&1 &)
 cd /tmp
@@ -160,17 +165,18 @@ shots() {
     mkdir -p "$dir"
     podman exec "$NAME" rm -rf /tmp/shots
     podman exec "$NAME" mkdir -p /tmp/shots
+    local vnc=$(( ${BRASA_VM_SCREEN:-1} - 1 ))
     podman exec "$NAME" $TOOLS sh -c "
 for i in \$(seq 1 $n); do
     f=\$(printf '%02d' \$i)
-    echo screendump /tmp/shots/\$f.ppm | socat - unix-connect:/tmp/mon >/dev/null
+    [ $vnc = 0 ] && echo screendump /tmp/shots/\$f.ppm | socat - unix-connect:/tmp/mon >/dev/null
     sleep 0.3
     # With the GPU on, frames never pass through QEMU's own screen copy
     # (\"no surface\"): capture what VNC shows instead.
     if [ -s /tmp/shots/\$f.ppm ]; then
         pnmtopng /tmp/shots/\$f.ppm > /tmp/shots/\$f.png 2>/dev/null || true
     else
-        gvnccapture localhost:0 /tmp/shots/\$f.png >/dev/null 2>&1 || true
+        gvnccapture localhost:$vnc /tmp/shots/\$f.png >/dev/null 2>&1 || true
     fi
     sleep $sec
 done"

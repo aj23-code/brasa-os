@@ -70,6 +70,17 @@ in
       example = [ "kindling-panel-test bar" ];
       description = "Commands the Brasa session starts once the compositor is up.";
     };
+    compositor.panels = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "kindling-panel-test bar" ];
+      description = ''
+        Shell panels (bar, dock, notification popups), each run as a systemd
+        user service with the session and started again if it exits: a panel
+        closes when its screen is turned off or unplugged, and comes back on
+        another one.
+      '';
+    };
     compositor.theme = lib.mkOption {
       type = lib.types.enum [ "dark" "light" ];
       default = "dark";
@@ -120,6 +131,22 @@ in
     # The session's systemd user target: active while the compositor runs, and
     # with it graphical-session.target (portals and other display services
     # wait for that).
+    # The panels, one service each (brasa-panel-0, -1, ...): they start with
+    # the session target (after the compositor has exported the display to
+    # systemd) and stop with it.
+    systemd.user.services = lib.listToAttrs (lib.imap0 (i: cmd: lib.nameValuePair "brasa-panel-${toString i}" {
+      description = "Brasa panel: ${cmd}";
+      partOf = [ "brasa-session.target" ];
+      wantedBy = [ "brasa-session.target" ];
+      after = [ "brasa-session.target" ];
+      path = [ "/run/current-system/sw" ];
+      script = "exec ${cmd}";
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = 1;
+      };
+    }) cfg.compositor.panels);
+
     systemd.user.targets.brasa-session = {
       description = "Brasa session";
       bindsTo = [ "graphical-session.target" ];

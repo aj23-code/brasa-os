@@ -83,7 +83,7 @@ pub struct InputState {
 
 impl Brasa {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
-        self.idle.activity();
+        crate::idle::wake(self);
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
             InputEvent::PointerMotion { event } => self.on_relative_motion::<I>(event),
