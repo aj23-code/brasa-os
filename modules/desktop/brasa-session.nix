@@ -108,6 +108,7 @@ in
       pkgs.cosmic-edit # text editor
       pkgs.cosmic-player # music and videos
       pkgs.mission-center # system monitor
+      pkgs.cosmic-store # apps from Flathub (below)
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
       # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.
@@ -225,6 +226,51 @@ in
       [Settings]
       gtk-decoration-layout=appmenu:minimize,maximize,close
     '';
+    # Apps to install: Flatpak with Flathub, through the COSMIC Store. Apps
+    # install and update without changing the system, each in its own sandbox.
+    # Administrators install without a password (Flatpak's own polkit rule
+    # for the wheel group); others are asked through Brasa's admin prompt.
+    services.flatpak.enable = true;
+    systemd.services.brasa-flathub = {
+      description = "Flathub as the app source, and Brasa's look for Flatpak apps";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      path = [ config.services.flatpak.package ];
+      # Sandboxed apps see their own settings folders, not the person's, so
+      # they may read the ones Brasa writes its look into (read-only): GTK 4
+      # and libadwaita, COSMIC's theme, KDE's colours and qt5ct/qt6ct. Then
+      # Flathub, once there is a network (tried again until it works).
+      script = ''
+        flatpak override --system \
+          --filesystem=xdg-config/gtk-3.0:ro --filesystem=xdg-config/gtk-4.0:ro \
+          --filesystem=xdg-config/cosmic:ro --filesystem=xdg-config/kdeglobals:ro \
+          --filesystem=xdg-data/color-schemes:ro \
+          --filesystem=xdg-config/qt5ct:ro --filesystem=xdg-config/qt6ct:ro \
+          --talk-name=com.system76.CosmicSettingsDaemon
+        flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        # Its list of apps, which the Store shows: it can't fetch the
+        # system-wide copy itself (brasa-flathub-refresh keeps it current).
+        flatpak update --system --appstream flathub
+      '';
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        Restart = "on-failure";
+        RestartSec = 30;
+      };
+    };
+    # Flathub's list of apps, fetched again once a day.
+    systemd.services.brasa-flathub-refresh = {
+      description = "Refresh Flathub's list of apps for the Store";
+      after = [ "brasa-flathub.service" "network-online.target" ];
+      wants = [ "network-online.target" ];
+      path = [ config.services.flatpak.package ];
+      script = "flatpak update --system --appstream flathub";
+      serviceConfig.Type = "oneshot";
+      startAt = "daily";
+    };
+
     # Apps ask the desktop for settings, files and screen sharing through
     # portals. Settings come from Brasa's own portal (Kindling); files and screen
     # sharing from GTK's until Brasa has its own.
