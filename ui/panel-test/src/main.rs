@@ -16,7 +16,6 @@
 //!                           Also read from the kernel command line as
 //!                           kindling.demo=N, so the test VM can turn it on.
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -198,11 +197,12 @@ enum Message {
     InputVolumeRelease,
 }
 
-/// Settings apps for each area, best first (Brasa's own Settings app comes later).
+/// Settings apps for each area, best first. Brasa Settings (`brasa-settings`)
+/// takes over each area as its page is built; until then the interim tools.
 const NETWORK_SETTINGS: &[&str] = &["systemsettings", "nm-connection-editor"];
 const SOUND_SETTINGS: &[&str] = &["systemsettings", "pavucontrol"];
 const BLUETOOTH_SETTINGS: &[&str] = &["systemsettings", "blueman-manager"];
-const SETTINGS: &[&str] = &["systemsettings"];
+const SETTINGS: &[&str] = &["brasa-settings", "systemsettings"];
 
 fn main() -> Result<(), iced_layershell::Error> {
     let part = match std::env::args().nth(1).as_deref() {
@@ -504,7 +504,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     return Task::none();
                 }
                 if let Some((cmd, args)) = app.exec.split_first() {
-                    if let Err(e) = Command::new(cmd).args(args).spawn() {
+                    if let Err(e) = apps::start(cmd, args) {
                         eprintln!("kindling: could not start {cmd}: {e}");
                     }
                 }
@@ -516,7 +516,11 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::Close => return set_dropdown(panel, None),
         Message::Run(candidates) => {
-            match candidates.iter().find(|c| Command::new(c).spawn().is_ok()) {
+            // Already open: bring its window forward instead of a second one.
+            if panel.toplevels.as_ref().is_some_and(|t| t.activate(|id| candidates.contains(&id))) {
+                return set_dropdown(panel, None);
+            }
+            match candidates.iter().find(|c| apps::start::<&str>(c, &[]).is_ok()) {
                 Some(_) => {}
                 None => eprintln!("kindling: none of {candidates:?} could be started"),
             }

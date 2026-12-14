@@ -104,6 +104,8 @@ icons! {
     BluetoothOff => "bluetooth-slash",
     Pictures => "image",
     Close => "x",
+    Monitor => "monitor",
+    Lock => "lock",
 }
 
 /// An icon at `size` desk px, drawn in `color`.

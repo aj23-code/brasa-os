@@ -243,6 +243,33 @@ pub fn with_windows(pinned: &[App], windows: &[crate::toplevels::Toplevel]) -> (
     (apps, running)
 }
 
+/// Start an app. When the panel runs as a systemd service (the Brasa session
+/// runs each panel as one), the app goes into its own scope, so it outlives
+/// the panel: a panel exits when its screen is turned off or unplugged, and
+/// systemd stops everything in the panel's service before starting it again.
+/// Fails when the program isn't installed.
+pub fn start<S: AsRef<std::ffi::OsStr>>(cmd: &str, args: &[S]) -> std::io::Result<()> {
+    if program(cmd).is_none() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{cmd} is not installed")));
+    }
+    let mut command = if std::env::var_os("INVOCATION_ID").is_some() && program("systemd-run").is_some() {
+        let mut c = std::process::Command::new("systemd-run");
+        c.args(["--user", "--scope", "--collect", "--quiet", "--"]).arg(cmd);
+        c
+    } else {
+        std::process::Command::new(cmd)
+    };
+    command.args(args).spawn().map(|_| ())
+}
+
+/// Where a program is: a path as given, else the first match on PATH.
+fn program(cmd: &str) -> Option<PathBuf> {
+    if cmd.contains('/') {
+        return Path::new(cmd).is_file().then(|| PathBuf::from(cmd));
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(cmd)).find(|p| p.is_file())
+}
+
 /// Which apps have a running process, by command name.
 pub fn running(apps: &[App]) -> Vec<bool> {
     let names: Vec<String> = std::fs::read_dir("/proc")
@@ -269,5 +296,12 @@ mod name_tests {
         assert_eq!(readable_id("kindling-gallery").as_deref(), Some("Kindling gallery"));
         assert_eq!(readable_id(""), None);
         assert_eq!(app_name("", "Some window"), "Some window");
+    }
+
+    #[test]
+    fn finds_programs() {
+        assert!(program("sh").is_some() || program("/bin/sh").is_some());
+        assert!(program("no-such-program-brasa").is_none());
+        assert!(start::<&str>("no-such-program-brasa", &[]).is_err());
     }
 }

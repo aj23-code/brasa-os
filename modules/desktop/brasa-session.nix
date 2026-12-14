@@ -5,8 +5,8 @@
 # kiosk mode); the lock screen is brasa-lock, started by brasa-lockd (and by
 # the compositor after 5 minutes idle). Apps asking for administrator rights
 # get brasa-admin-prompt through brasa-polkit-agent; saved passwords live in
-# oo7's keyring, unlocked at login. Still to come: the settings app (see
-# docs/replacing-plasma.md). Only the test VM uses it so far.
+# oo7's keyring, unlocked at login. Settings is brasa-settings (in brasa-ui);
+# see docs/replacing-plasma.md for what is still to come. Only the test VM uses it so far.
 { config, lib, pkgs, brasaPkgs, ... }:
 let
   cfg = config.brasa;

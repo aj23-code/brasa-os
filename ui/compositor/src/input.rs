@@ -394,9 +394,10 @@ impl Brasa {
 
     fn on_absolute_motion<I: InputBackend>(&mut self, event: I::PointerMotionAbsoluteEvent) {
         // Absolute devices (a tablet, the VM's pointer, a nested window) span the
-        // output they belong to; use the first one.
-        let Some(output) = self.space.outputs().next().cloned() else { return };
-        let geo = self.space.output_geometry(&output).unwrap();
+        // output they belong to: the one at the top left of the layout. (Not the
+        // first in the space's list, which changes when a screen is turned off
+        // and on again, so the pointer would jump to another screen.)
+        let Some(geo) = top_left(self.space.outputs().filter_map(|o| self.space.output_geometry(o))) else { return };
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
         self.pointer_motion(pos, event.time_msec());
     }
@@ -601,9 +602,26 @@ fn edge_cursor(edges: ResizeEdge) -> CursorIcon {
     }
 }
 
+/// The screen at the top left of the layout: leftmost, then topmost.
+fn top_left(screens: impl Iterator<Item = smithay::utils::Rectangle<i32, Logical>>) -> Option<smithay::utils::Rectangle<i32, Logical>> {
+    screens.min_by_key(|g| (g.loc.x, g.loc.y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_input_follows_the_top_left_screen() {
+        use smithay::utils::Rectangle;
+        let right = Rectangle::<i32, Logical>::new((1280, 0).into(), (1280, 800).into());
+        let left = Rectangle::<i32, Logical>::new((0, 0).into(), (1280, 800).into());
+        // Whatever order the screens were turned on in.
+        assert_eq!(top_left([right, left].into_iter()), Some(left));
+        assert_eq!(top_left([left, right].into_iter()), Some(left));
+        assert_eq!(top_left([right].into_iter()), Some(right));
+        assert_eq!(top_left(std::iter::empty()), None);
+    }
 
     fn mods(logo: bool, ctrl: bool, alt: bool) -> ModifiersState {
         ModifiersState { logo, ctrl, alt, ..Default::default() }

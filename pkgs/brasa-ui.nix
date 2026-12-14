@@ -8,6 +8,7 @@
 #   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
 #   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
 #   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password
+#   brasa-settings        Brasa Settings (Displays, Screen lock so far)
 {
   lib,
   rustPlatform,
@@ -79,13 +80,25 @@ rustPlatform.buildRustPackage {
     Name=org.freedesktop.impl.portal.desktop.brasa
     Exec=$out/bin/brasa-portal
     EOF
+    # Brasa Settings in app lists (and its window known to the dock).
+    mkdir -p $out/share/applications
+    cat > $out/share/applications/brasa-settings.desktop <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Settings
+    Comment=Displays, screen lock and more
+    Exec=brasa-settings
+    Icon=preferences-system
+    Categories=Settings;
+    OnlyShowIn=Brasa;
+    EOF
   '';
 
   # wayland, xkbcommon and the GPU libraries are loaded at runtime (dlopen). The
   # installer also gets the disk tools it calls.
   postFixup = ''
     # The compositor loads EGL at runtime and paints title bars in Inter.
-    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt; do
+    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-settings; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     # The bar's sound menu talks to PipeWire through WirePlumber's wpctl.

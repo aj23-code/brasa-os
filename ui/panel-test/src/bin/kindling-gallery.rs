@@ -20,6 +20,7 @@ enum Message {
     Segment(usize, usize),
     Input(usize, String),
     Select(usize, usize),
+    Choose(usize, &'static str),
 }
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ struct Gallery {
     segments: [usize; 2],
     inputs: [String; 2],
     selected: [usize; 2],
+    chosen: [&'static str; 2],
 }
 
 fn main() -> iced::Result {
@@ -50,6 +52,7 @@ fn main() -> iced::Result {
             slides: [0.6, 0.6],
             volumes: [0.62, 0.62],
             selected: [2, 2],
+            chosen: ["5 minutes", "5 minutes"],
             ..Gallery::default()
         },
         update,
@@ -89,6 +92,7 @@ fn update(g: &mut Gallery, message: Message) -> Task<Message> {
         Message::Segment(i, v) => g.segments[i] = v,
         Message::Input(i, v) => g.inputs[i] = v,
         Message::Select(i, v) => g.selected[i] = v,
+        Message::Choose(i, v) => g.chosen[i] = v,
     }
     Task::none()
 }
@@ -139,6 +143,8 @@ fn side(g: &Gallery, i: usize, theme: Mode) -> Element<'_, Message> {
     .spacing(space::SM)
     .align_y(iced::Alignment::Center);
 
+    let dropdown = k::dropdown(look, ["1 minute", "5 minutes", "15 minutes", "Never"], Some(g.chosen[i]), move |v| Message::Choose(i, v)).width(200);
+
     let rows = column![
         k::list_row(look, Some(Icon::Folder), "Documents", g.selected[i] == 0, Message::Select(i, 0)),
         k::list_row(look, Some(Icon::Folder), "Downloads", g.selected[i] == 1, Message::Select(i, 1)),
@@ -166,6 +172,8 @@ fn side(g: &Gallery, i: usize, theme: Mode) -> Element<'_, Message> {
         sliders,
         label(look, "Segmented, text field"),
         inputs,
+        label(look, "Dropdown"),
+        dropdown,
         label(look, "List rows"),
         rows,
         label(look, "Menu"),

@@ -16,7 +16,8 @@
 //! 2 px border in the focus colour, since iced draws no ring outside them.
 
 use iced::widget::button as btn;
-use iced::widget::{checkbox, column, container, radio, row, slider, stack, text_input, toggler, Button, Checkbox, Container, Radio, Slider, Space, TextInput, Toggler};
+use iced::overlay::menu;
+use iced::widget::{checkbox, column, container, pick_list, radio, row, slider, stack, text_input, toggler, Button, Checkbox, Container, PickList, Radio, Slider, Space, TextInput, Toggler};
 use iced::{border, Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector};
 
 use crate::icons::{self, Icon, Weight};
@@ -358,6 +359,50 @@ pub fn field<'a, M: Clone + 'a>(look: Look, placeholder: &str, value: &str, on_i
                 placeholder: p.text.muted,
                 value: p.text.primary,
                 selection: Color { a: 0.35, ..p.accent.brand },
+            }
+        })
+}
+
+/// A dropdown: the chosen option on the field tint, opening a list on the
+/// popover surface where the hovered option is ember. No outline at rest, like
+/// the text field. (The list is drawn inside the window, not as a separate
+/// surface, so it is solid rather than glass.)
+pub fn dropdown<'a, T, L, M>(look: Look, options: L, selected: Option<T>, on_select: impl Fn(T) -> M + 'a) -> PickList<'a, T, L, T, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    M: Clone + 'a,
+{
+    let mode = look.theme;
+    pick_list(options, selected, on_select)
+        .padding([((look.control() - type_scale::BODY.line_height) / 2.0).max(4.0), 10.0])
+        .text_size(type_scale::BODY.size)
+        .style(move |_theme, status| {
+            let p = mode.palette();
+            let rest = if mode == Mode::Light { p.control_hover } else { p.control };
+            let background = match status {
+                pick_list::Status::Active => rest,
+                pick_list::Status::Hovered | pick_list::Status::Opened { .. } => {
+                    if mode == Mode::Light { p.control_pressed } else { p.control_hover }
+                }
+            };
+            pick_list::Style {
+                text_color: p.text.primary,
+                placeholder_color: p.text.muted,
+                handle_color: p.text.secondary,
+                background: Background::Color(background),
+                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius::MD.into() },
+            }
+        })
+        .menu_style(move |_theme| {
+            let p = mode.palette();
+            menu::Style {
+                background: Background::Color(p.surface[3]),
+                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: radius::MD.into() },
+                text_color: p.text.primary,
+                selected_text_color: p.accent.on_fill,
+                selected_background: Background::Color(p.accent.fill),
+                shadow: Shadow { color: p.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
             }
         })
 }

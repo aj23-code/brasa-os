@@ -114,8 +114,8 @@
     # Kindling test panels on Plasma: the menu bar, the dock (above Plasma's own
     # panel) and the component gallery. (Plasma reads these; the Brasa session
     # starts brasa.compositor.startup instead.)
-    # wlr-randr changes the Brasa session's screens from a terminal
-    # (wlr-output-management) until Settings has a Displays page.
+    # wlr-randr shows and changes the Brasa session's screens from a terminal
+    # (wlr-output-management), to compare with Settings' Displays page.
     environment.systemPackages = [ brasaPkgs.brasa-ui ] ++ lib.optional (config.brasa.session == "brasa") pkgs.wlr-randr;
     environment.etc = {
       "xdg/autostart/kindling-bar.desktop".text = ''
