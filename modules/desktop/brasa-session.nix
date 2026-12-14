@@ -109,6 +109,13 @@ in
       pkgs.cosmic-player # music and videos
       pkgs.mission-center # system monitor
       pkgs.cosmic-store # apps from Flathub (below)
+      # COSMIC's Files and Store under Brasa's own icons: their app entries
+      # again, pointing at the icons brasa-ui installs, taking precedence.
+      (lib.hiPrio (pkgs.runCommand "brasa-app-entries" { } ''
+        mkdir -p $out/share/applications
+        sed 's/^Icon=.*/Icon=brasa-files/' ${pkgs.cosmic-files}/share/applications/com.system76.CosmicFiles.desktop > $out/share/applications/com.system76.CosmicFiles.desktop
+        sed 's/^Icon=.*/Icon=brasa-store/' ${pkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop > $out/share/applications/com.system76.CosmicStore.desktop
+      ''))
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
       # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.

@@ -52,6 +52,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../ui
       ../assets/branding
+      ../assets/icons
     ];
   };
   cargoRoot = "ui";
@@ -92,10 +93,24 @@ rustPlatform.buildRustPackage {
     Name=Settings
     Comment=Displays, screen lock and more
     Exec=brasa-settings
-    Icon=preferences-system
+    Icon=brasa-settings
     Categories=Settings;
     OnlyShowIn=Brasa;
     EOF
+    # The installer in app lists on the installer's own desktop.
+    cat > $out/share/applications/brasa-installer.desktop <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Install Brasa
+    Exec=brasa-installer
+    Icon=brasa-installer
+    Categories=System;
+    EOF
+    # Brasa's app icons (assets/icons/apps): its own apps, and the ones the
+    # session gives to COSMIC's Files and Store (modules/desktop/brasa-session.nix).
+    for icon in $src/assets/icons/apps/*.svg; do
+      install -Dm644 "$icon" "$out/share/icons/hicolor/scalable/apps/$(basename "$icon")"
+    done
   '';
 
   # wayland, xkbcommon and the GPU libraries are loaded at runtime (dlopen). The

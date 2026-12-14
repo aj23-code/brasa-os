@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Files">
+  <defs>
+    <linearGradient id="coal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A2E26"/>
+      <stop offset="1" stop-color="#16120F"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F59F00"/>
+      <stop offset="1" stop-color="#E8590C"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE6D2" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFE6D2" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#coal)"/>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M24 42 a6 6 0 0 1 6 -6 h20 l8 8 h40 a6 6 0 0 1 6 6 v4 H24 Z" fill="#C2470A"/>
+  <rect x="24" y="50" width="80" height="50" rx="7" fill="url(#ember)"/>
+  <path d="M64.00 62.00 L75.26 68.50 L75.26 81.50 L64.00 88.00 L52.74 81.50 L52.74 68.50 Z" fill="none" stroke="#16120F" stroke-opacity="0.55" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="64" cy="75" r="4.5" fill="#16120F" fill-opacity="0.55"/>
+</svg>
