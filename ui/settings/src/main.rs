@@ -1,11 +1,13 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
-//! Usage: brasa-settings [displays | appearance | screen-lock]   (the page to open on)
+//! Usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock]
+//!        (the page to open on; when Settings is already open it switches page)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
 //! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
-//! keyboard and mouse, default apps; updates, about. Built so far: Displays,
-//! Appearance and Screen lock.
+//! keyboard and mouse, default apps; updates, about. Built so far: Network,
+//! Bluetooth (shown when the computer has it), Sound, Displays, Appearance
+//! and Screen lock.
 //!
 //! The window follows the look chosen on the Appearance page as it changes.
 //!
@@ -14,9 +16,13 @@
 //! KINDLING_FONT, KINDLING_DISPLAY_FONT (fonts).
 
 mod appearance;
+mod bluetooth;
 mod displays;
 mod lock;
+mod network;
 mod outputs;
+mod single;
+mod sound;
 mod ui;
 
 use std::time::Duration;
@@ -30,16 +36,22 @@ use kindling::{space, Icon, Look, Mode, SizeMode};
 /// The pages, in sidebar order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageId {
+    Network,
+    Bluetooth,
+    Sound,
     Displays,
     Appearance,
     ScreenLock,
 }
 
 impl PageId {
-    const ALL: [PageId; 3] = [PageId::Displays, PageId::Appearance, PageId::ScreenLock];
+    const ALL: [PageId; 6] = [PageId::Network, PageId::Bluetooth, PageId::Sound, PageId::Displays, PageId::Appearance, PageId::ScreenLock];
 
     fn name(self) -> &'static str {
         match self {
+            PageId::Network => "Network",
+            PageId::Bluetooth => "Bluetooth",
+            PageId::Sound => "Sound",
             PageId::Displays => "Displays",
             PageId::Appearance => "Appearance",
             PageId::ScreenLock => "Screen lock",
@@ -48,6 +60,9 @@ impl PageId {
 
     fn icon(self) -> Icon {
         match self {
+            PageId::Network => Icon::Globe,
+            PageId::Bluetooth => Icon::Bluetooth,
+            PageId::Sound => Icon::SpeakerHigh,
             PageId::Displays => Icon::Monitor,
             PageId::Appearance => Icon::Palette,
             PageId::ScreenLock => Icon::Lock,
@@ -56,6 +71,9 @@ impl PageId {
 
     fn from_arg(arg: &str) -> Option<PageId> {
         match arg {
+            "network" | "wifi" => Some(PageId::Network),
+            "bluetooth" => Some(PageId::Bluetooth),
+            "sound" => Some(PageId::Sound),
             "displays" => Some(PageId::Displays),
             "appearance" => Some(PageId::Appearance),
             "screen-lock" | "lock" => Some(PageId::ScreenLock),
@@ -67,6 +85,13 @@ impl PageId {
 #[derive(Clone, Debug)]
 enum Message {
     Go(PageId),
+    /// Another start asked for a page.
+    Asked(String),
+    /// Network, Bluetooth and sound state.
+    Service(services::Update),
+    Network(network::Message),
+    Bluetooth(bluetooth::Message),
+    Sound(sound::Message),
     Displays(displays::Message),
     Appearance(appearance::Message),
     Lock(lock::Message),
@@ -78,19 +103,27 @@ struct Settings {
     look: Look,
     follow: kindling::appearance::Follow,
     page: PageId,
+    network: network::Page,
+    bluetooth: bluetooth::Page,
+    sound: sound::Page,
     displays: displays::Page,
     appearance: appearance::Page,
     lock: lock::Page,
 }
 
 fn main() -> iced::Result {
-    let page = match std::env::args().nth(1) {
-        None => PageId::Displays,
-        Some(arg) => PageId::from_arg(&arg).unwrap_or_else(|| {
-            eprintln!("usage: brasa-settings [displays | appearance | screen-lock]");
+    let arg = std::env::args().nth(1);
+    let page = match &arg {
+        None => PageId::Network,
+        Some(arg) => PageId::from_arg(arg).unwrap_or_else(|| {
+            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock]");
             std::process::exit(2);
         }),
     };
+    // Settings is open already: it switches to the page instead.
+    if single::hand_over(arg.as_deref().unwrap_or("")) {
+        return Ok(());
+    }
     let size = match std::env::var("KINDLING_SIZE").as_deref() {
         Ok("handheld") => SizeMode::Handheld,
         Ok("couch") => SizeMode::Couch,
@@ -101,7 +134,18 @@ fn main() -> iced::Result {
             // The look chosen on the Appearance page (else the session's).
             let follow = kindling::appearance::Follow::new();
             let look = Look::new(follow.current().mode, size);
-            Settings { look, follow, page, displays: displays::Page::default(), appearance: appearance::Page::load(), lock: lock::Page::load() }
+            let s = Settings {
+                look,
+                follow,
+                page: PageId::Displays,
+                network: network::Page::default(),
+                bluetooth: bluetooth::Page::default(),
+                sound: sound::Page::default(),
+                displays: displays::Page::default(),
+                appearance: appearance::Page::load(),
+                lock: lock::Page::load(),
+            };
+            (s, Task::done(Message::Go(page)))
         },
         update,
         view,
@@ -131,7 +175,43 @@ fn main() -> iced::Result {
 
 fn update(s: &mut Settings, message: Message) -> Task<Message> {
     match message {
-        Message::Go(page) => s.page = page,
+        Message::Go(page) => {
+            let leaving = s.page;
+            s.page = page;
+            let mut tasks = Vec::new();
+            // Look for nearby Bluetooth devices only while that page shows.
+            if leaving == PageId::Bluetooth && page != PageId::Bluetooth {
+                tasks.push(s.bluetooth.shown(false).map(Message::Bluetooth));
+            }
+            match page {
+                PageId::Bluetooth => tasks.push(s.bluetooth.shown(true).map(Message::Bluetooth)),
+                PageId::Network => tasks.push(s.network.shown().map(Message::Network)),
+                _ => {}
+            }
+            return Task::batch(tasks);
+        }
+        Message::Asked(arg) => {
+            if let Some(page) = PageId::from_arg(&arg) {
+                return Task::done(Message::Go(page));
+            }
+        }
+        Message::Service(update) => match update {
+            services::Update::Network(state) => return s.network.update(network::Message::State(state)).map(Message::Network),
+            services::Update::Bluetooth(state) => {
+                let first = !s.bluetooth.available() && state.available;
+                let task = s.bluetooth.update(bluetooth::Message::State(state)).map(Message::Bluetooth);
+                // Opened on the Bluetooth page before its state came: look now.
+                if first && s.page == PageId::Bluetooth {
+                    return Task::batch([task, s.bluetooth.shown(true).map(Message::Bluetooth)]);
+                }
+                return task;
+            }
+            services::Update::Sound(state) => return s.sound.update(sound::Message::State(state)).map(Message::Sound),
+            _ => {}
+        },
+        Message::Network(m) => return s.network.update(m).map(Message::Network),
+        Message::Bluetooth(m) => return s.bluetooth.update(m).map(Message::Bluetooth),
+        Message::Sound(m) => return s.sound.update(m).map(Message::Sound),
         Message::Displays(m) => s.displays.update(m),
         Message::Appearance(m) => {
             let task = s.appearance.update(m).map(Message::Appearance);
@@ -154,22 +234,32 @@ fn subscription(s: &Settings) -> Subscription<Message> {
     // page is open still counts down and can go back.
     let screens = Subscription::run(outputs::watch).map(|e| Message::Displays(displays::Message::Screens(e)));
     let look = iced::time::every(Duration::from_secs(1)).map(|_| Message::Look);
+    let services = Subscription::run(services::watch).map(Message::Service);
+    let asked = Subscription::run(single::requests).map(Message::Asked);
+    let mut subs = vec![screens, look, services, asked];
     if s.displays.counting() {
-        Subscription::batch([screens, look, iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick))])
-    } else {
-        Subscription::batch([screens, look])
+        subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick)));
     }
+    Subscription::batch(subs)
 }
 
 fn view(s: &Settings) -> Element<'_, Message> {
     let look = s.look;
     let p = look.theme.palette();
-    let pages = PageId::ALL.iter().fold(column![].spacing(2), |c, &id| c.push(k::list_row(look, Some(id.icon()), id.name(), s.page == id, Message::Go(id))));
+    // Bluetooth only on computers that have it (like the bar's icon).
+    let pages = PageId::ALL
+        .iter()
+        .filter(|&&id| id != PageId::Bluetooth || s.bluetooth.available())
+        .fold(column![].spacing(2), |c, &id| c.push(k::list_row(look, Some(id.icon()), id.name(), s.page == id, Message::Go(id))));
     let sidebar = container(pages).width(220).height(Length::Fill).padding(space::SM).style(move |_| container::Style {
         background: Some(Background::Color(p.surface[1])),
         ..container::Style::default()
     });
     let page: Element<'_, Message> = match s.page {
+        PageId::Network => s.network.view(look).map(Message::Network),
+        PageId::Bluetooth if s.bluetooth.available() => s.bluetooth.view(look).map(Message::Bluetooth),
+        PageId::Bluetooth => column![ui::title("Bluetooth"), ui::card(look, ui::note(look, "This computer has no Bluetooth."))].spacing(space::LG).into(),
+        PageId::Sound => s.sound.view(look).map(Message::Sound),
         PageId::Displays => s.displays.view(look).map(Message::Displays),
         PageId::Appearance => s.appearance.view(look).map(Message::Appearance),
         PageId::ScreenLock => s.lock.view(look).map(Message::Lock),

@@ -337,8 +337,6 @@ pub async fn join(device: String, network: Network) -> zbus::Result<Join> {
 /// again.
 pub async fn join_with_password(device: String, network: Network, password: String) -> zbus::Result<Join> {
     let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
-    let dev = ObjectPath::try_from(device.as_str())?;
-    let ap = ObjectPath::try_from(network.access_point.as_str())?;
     // Like nmcli: give the password and let NetworkManager fill in WPA or
     // WPA2 from the access point; WPA3-only networks need SAE named.
     let mut security: HashMap<&str, Value> = HashMap::from([("psk", Value::from(password))]);
@@ -346,16 +344,277 @@ pub async fn join_with_password(device: String, network: Network, password: Stri
         security.insert("key-mgmt", Value::from("sae"));
     }
     let settings: HashMap<&str, HashMap<&str, Value>> = HashMap::from([("802-11-wireless-security", security)]);
-    let old = saved_wifi(&conn).await.remove(network.ssid.as_bytes());
-    let changes = device_changes(&conn, &device).await;
+    add_and_wait(&conn, settings, &device, &network.access_point, network.ssid.as_bytes()).await
+}
+
+/// Add a connection, activate it, and wait: kept if it connects (replacing
+/// an older saved one for the same network), removed if it doesn't.
+async fn add_and_wait(conn: &Connection, settings: HashMap<&str, HashMap<&str, Value<'_>>>, device: &str, access_point: &str, ssid: &[u8]) -> zbus::Result<Join> {
+    let dev = ObjectPath::try_from(device)?;
+    let ap = ObjectPath::try_from(access_point)?;
+    let old = saved_wifi(conn).await.remove(ssid);
+    let changes = device_changes(conn, device).await;
     let reply = conn.call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &(settings, dev, ap)).await?;
     let (new, active): (OwnedObjectPath, OwnedObjectPath) = reply.body().deserialize()?;
-    let outcome = wait_for(changes, &conn, active.as_str()).await;
+    let outcome = wait_for(changes, conn, active.as_str()).await;
     let stale = if outcome == Join::Connected { old } else { Some(new.to_string()) };
     if let Some(path) = stale {
         let _ = conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Delete", &()).await;
     }
     Ok(outcome)
+}
+
+/// The inner method of WPA Enterprise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Eap {
+    /// PEAP with MSCHAPv2 inside (the most common at work and school).
+    #[default]
+    Peap,
+    /// TTLS with MSCHAPv2 inside.
+    Ttls,
+}
+
+/// What joining a network by name takes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Credentials {
+    /// An open network.
+    None,
+    /// WPA/WPA2 (or WPA3 with `wpa3`) personal.
+    Password { password: String, wpa3: bool },
+    /// WPA/WPA2 Enterprise: a username and password. With a domain, the
+    /// network's certificate is checked against the system's certificate
+    /// authorities and must belong to that domain; without one it isn't
+    /// checked.
+    Enterprise { eap: Eap, identity: String, password: String, domain: String },
+}
+
+/// The settings NetworkManager needs to join a network by name.
+fn settings_for<'a>(ssid: &'a str, hidden: bool, credentials: &'a Credentials) -> HashMap<&'static str, HashMap<&'static str, Value<'a>>> {
+    let mut wireless: HashMap<&str, Value> = HashMap::from([("ssid", Value::from(ssid.as_bytes().to_vec()))]);
+    if hidden {
+        wireless.insert("hidden", Value::from(true));
+    }
+    let mut settings = HashMap::from([("802-11-wireless", wireless)]);
+    match credentials {
+        Credentials::None => {}
+        Credentials::Password { password, wpa3 } => {
+            settings.insert(
+                "802-11-wireless-security",
+                HashMap::from([("key-mgmt", Value::from(if *wpa3 { "sae" } else { "wpa-psk" })), ("psk", Value::from(password.as_str()))]),
+            );
+        }
+        Credentials::Enterprise { eap, identity, password, domain } => {
+            settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", Value::from("wpa-eap"))]));
+            let method = match eap {
+                Eap::Peap => "peap",
+                Eap::Ttls => "ttls",
+            };
+            let mut x = HashMap::from([
+                ("eap", Value::from(vec![method])),
+                ("identity", Value::from(identity.as_str())),
+                ("password", Value::from(password.as_str())),
+                ("phase2-auth", Value::from("mschapv2")),
+            ]);
+            if !domain.trim().is_empty() {
+                x.insert("domain-suffix-match", Value::from(domain.trim()));
+                x.insert("system-ca-certs", Value::from(true));
+            }
+            settings.insert("802-1x", x);
+        }
+    }
+    settings
+}
+
+/// Join a network by name (a hidden one, or one that needs more than a
+/// password) and wait until it connects or fails; kept only if it works.
+pub async fn join_by_name(device: String, ssid: String, hidden: bool, credentials: Credentials) -> zbus::Result<Join> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    let settings = settings_for(&ssid, hidden, &credentials);
+    add_and_wait(&conn, settings, &device, "/", ssid.as_bytes()).await
+}
+
+/// A saved Wi-Fi network, in range or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub ssid: String,
+    /// Its NetworkManager connection.
+    pub path: String,
+}
+
+/// Every saved Wi-Fi network, by name.
+pub async fn saved_networks() -> Vec<Saved> {
+    let Some(conn) = util::system().await else { return Vec::new() };
+    let mut out: Vec<Saved> = saved_wifi(&conn).await.into_iter().map(|(ssid, path)| Saved { ssid: String::from_utf8_lossy(&ssid).into_owned(), path }).collect();
+    out.sort_by(|a, b| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()));
+    out
+}
+
+/// Forget a saved network by its connection.
+pub async fn forget_saved(path: String) -> zbus::Result<()> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Delete", &()).await?;
+    Ok(())
+}
+
+/// A connected device's addresses.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// Hardware (MAC) address.
+    pub mac: String,
+    /// IPv4 addresses with their prefix, "192.168.1.20/24".
+    pub ipv4: Vec<String>,
+    pub gateway: String,
+    pub dns: Vec<String>,
+    /// IPv6 addresses with their prefix.
+    pub ipv6: Vec<String>,
+}
+
+fn dicts(p: &util::Props, key: &str) -> Vec<util::Props> {
+    p.get(key).and_then(|v| Vec::<util::Props>::try_from(v.try_clone().ok()?).ok()).unwrap_or_default()
+}
+
+fn addresses(p: &util::Props) -> Vec<String> {
+    dicts(p, "AddressData").iter().map(|a| format!("{}/{}", get_string(a, "address"), get_u32(a, "prefix"))).collect()
+}
+
+/// The addresses a device has now (empty while it isn't connected).
+pub async fn details(device: String) -> Details {
+    let Some(conn) = util::system().await else { return Details::default() };
+    let dev = util::props(&conn, NM, &device, DEVICE).await;
+    let mut d = Details { mac: get_string(&dev, "HwAddress"), ..Details::default() };
+    if let Some(ip4) = get_path(&dev, "Ip4Config").filter(|p| p != "/") {
+        let c = util::props(&conn, NM, &ip4, "org.freedesktop.NetworkManager.IP4Config").await;
+        d.ipv4 = addresses(&c);
+        d.gateway = get_string(&c, "Gateway");
+        d.dns = dicts(&c, "NameserverData").iter().map(|n| get_string(n, "address")).collect();
+    }
+    if let Some(ip6) = get_path(&dev, "Ip6Config").filter(|p| p != "/") {
+        let c = util::props(&conn, NM, &ip6, "org.freedesktop.NetworkManager.IP6Config").await;
+        // Link-local addresses aren't worth showing.
+        d.ipv6 = addresses(&c).into_iter().filter(|a| !a.to_lowercase().starts_with("fe80")).collect();
+    }
+    d
+}
+
+/// How a connection gets its IPv4 address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IpSettings {
+    /// Set by hand rather than from the network (DHCP).
+    pub manual: bool,
+    pub address: String,
+    pub prefix: u32,
+    pub gateway: String,
+    pub dns: Vec<String>,
+}
+
+impl IpSettings {
+    /// What is wrong with manual settings, if anything.
+    pub fn problem(&self) -> Option<String> {
+        if !self.manual {
+            return self.dns.iter().find(|d| d.parse::<std::net::Ipv4Addr>().is_err()).map(|d| format!("{d} isn't an IPv4 address"));
+        }
+        if self.address.parse::<std::net::Ipv4Addr>().is_err() {
+            return Some("The address should look like 192.168.1.20".into());
+        }
+        if !(1..=32).contains(&self.prefix) {
+            return Some("The prefix should be 1 to 32 (24 is usual)".into());
+        }
+        if !self.gateway.is_empty() && self.gateway.parse::<std::net::Ipv4Addr>().is_err() {
+            return Some("The gateway should look like 192.168.1.1".into());
+        }
+        self.dns.iter().find(|d| d.parse::<std::net::Ipv4Addr>().is_err()).map(|d| format!("{d} isn't an IPv4 address"))
+    }
+}
+
+/// The saved connection a device is using now.
+async fn connection_of(conn: &Connection, device: &str) -> Option<String> {
+    let dev = util::props(conn, NM, device, DEVICE).await;
+    let active = get_path(&dev, "ActiveConnection").filter(|p| p != "/")?;
+    get_path(&util::props(conn, NM, &active, ACTIVE).await, "Connection").filter(|p| p != "/")
+}
+
+type ConnSettings = HashMap<String, HashMap<String, OwnedValue>>;
+
+async fn get_settings(conn: &Connection, path: &str) -> zbus::Result<ConnSettings> {
+    let reply = conn.call_method(Some(NM), path, Some(CONNECTION), "GetSettings", &()).await?;
+    Ok(reply.body().deserialize()?)
+}
+
+/// IPv4 addresses are stored as u32s in network byte order.
+fn dns_from(values: &[u32]) -> Vec<String> {
+    values.iter().map(|v| std::net::Ipv4Addr::from(v.to_ne_bytes()).to_string()).collect()
+}
+
+fn dns_to(addresses: &[String]) -> Vec<u32> {
+    addresses.iter().filter_map(|a| a.parse::<std::net::Ipv4Addr>().ok()).map(|ip| u32::from_ne_bytes(ip.octets())).collect()
+}
+
+/// The IPv4 settings of the connection a device is using (None: not connected).
+pub async fn ip_settings(device: String) -> Option<IpSettings> {
+    let conn = util::system().await?;
+    let path = connection_of(&conn, &device).await?;
+    let settings = get_settings(&conn, &path).await.ok()?;
+    let ipv4 = settings.get("ipv4").cloned().unwrap_or_default();
+    let address = dicts(&ipv4, "address-data").into_iter().next();
+    let dns = ipv4.get("dns").and_then(|v| Vec::<u32>::try_from(v.try_clone().ok()?).ok()).unwrap_or_default();
+    Some(IpSettings {
+        manual: get_string(&ipv4, "method") == "manual",
+        address: address.as_ref().map(|a| get_string(a, "address")).unwrap_or_default(),
+        prefix: address.as_ref().map(|a| get_u32(a, "prefix")).unwrap_or(24),
+        gateway: get_string(&ipv4, "gateway"),
+        dns: dns_from(&dns),
+    })
+}
+
+fn owned(v: Value<'_>) -> zbus::Result<OwnedValue> {
+    Ok(OwnedValue::try_from(v)?)
+}
+
+/// Change how the connection a device is using gets its IPv4 address, save
+/// it, and connect again with it. Saved passwords are kept.
+pub async fn set_ip_settings(device: String, ip: IpSettings) -> zbus::Result<()> {
+    if let Some(problem) = ip.problem() {
+        return Err(zbus::Error::Failure(problem));
+    }
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    let path = connection_of(&conn, &device).await.ok_or(zbus::Error::Failure("not connected".into()))?;
+    let mut settings = get_settings(&conn, &path).await?;
+    // Update replaces the whole connection, secrets too: carry them over.
+    for section in ["802-11-wireless-security", "802-1x"] {
+        if settings.contains_key(section) {
+            if let Ok(reply) = conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "GetSecrets", &(section,)).await {
+                let secrets: ConnSettings = reply.body().deserialize().unwrap_or_default();
+                for (name, values) in secrets {
+                    settings.entry(name).or_default().extend(values);
+                }
+            }
+        }
+    }
+    let ipv4 = settings.entry("ipv4".into()).or_default();
+    for key in ["method", "address-data", "addresses", "gateway", "dns", "dns-data", "ignore-auto-dns"] {
+        ipv4.remove(key);
+    }
+    if ip.manual {
+        ipv4.insert("method".into(), owned(Value::from("manual"))?);
+        let address: HashMap<String, Value> = HashMap::from([("address".to_string(), Value::from(ip.address.clone())), ("prefix".to_string(), Value::from(ip.prefix))]);
+        ipv4.insert("address-data".into(), owned(Value::from(vec![address]))?);
+        if !ip.gateway.is_empty() {
+            ipv4.insert("gateway".into(), owned(Value::from(ip.gateway.clone()))?);
+        }
+    } else {
+        ipv4.insert("method".into(), owned(Value::from("auto"))?);
+    }
+    if !ip.dns.is_empty() {
+        ipv4.insert("dns".into(), owned(Value::from(dns_to(&ip.dns)))?);
+        // Your own DNS servers instead of the network's.
+        ipv4.insert("ignore-auto-dns".into(), owned(Value::from(true))?);
+    }
+    conn.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Update", &(settings,)).await?;
+    let c = ObjectPath::try_from(path.as_str())?;
+    let dev = ObjectPath::try_from(device.as_str())?;
+    let none = ObjectPath::try_from("/")?;
+    conn.call_method(Some(NM), NM_PATH, Some(NM), "ActivateConnection", &(c, dev, none)).await?;
+    Ok(())
 }
 
 /// The device's state changes (new state, old state, reason), so a failure
@@ -495,6 +754,34 @@ mod tests {
         assert!(password_fits(&"ab12".repeat(16)));
         assert_eq!(failure(7), Join::WrongPassword);
         assert_eq!(failure(53), Join::Failed);
+    }
+
+    #[test]
+    fn join_by_name_settings() {
+        let personal = Credentials::Password { password: "brasa-test-wifi".into(), wpa3: false };
+        let hidden = settings_for("Attic", true, &personal);
+        assert_eq!(hidden["802-11-wireless"]["hidden"], Value::from(true));
+        assert_eq!(hidden["802-11-wireless-security"]["key-mgmt"], Value::from("wpa-psk"));
+        let work = Credentials::Enterprise { eap: Eap::Ttls, identity: "me".into(), password: "pw".into(), domain: "radius.example.org".into() };
+        let s = settings_for("Work", false, &work);
+        assert_eq!(s["802-1x"]["eap"], Value::from(vec!["ttls"]));
+        assert_eq!(s["802-1x"]["system-ca-certs"], Value::from(true));
+        assert!(!s["802-11-wireless"].contains_key("hidden"));
+        let open = settings_for("Cafe", false, &Credentials::None);
+        assert!(!open.contains_key("802-11-wireless-security"));
+    }
+
+    #[test]
+    fn ip_settings_are_checked_and_dns_round_trips() {
+        let mut ip = IpSettings { manual: true, address: "10.0.2.15".into(), prefix: 24, gateway: "10.0.2.2".into(), dns: vec!["10.0.2.3".into()] };
+        assert_eq!(ip.problem(), None);
+        assert_eq!(dns_from(&dns_to(&ip.dns)), ip.dns);
+        ip.prefix = 40;
+        assert!(ip.problem().is_some());
+        ip.prefix = 24;
+        ip.address = "10.0.2".into();
+        assert!(ip.problem().is_some());
+        assert_eq!(IpSettings::default().problem(), None);
     }
 
     #[test]

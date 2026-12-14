@@ -15,6 +15,10 @@ iced.workspace = true
 # Brasa's settings file, which the compositor watches.
 config = { package = "brasa-config", path = "../config" }
 futures = "0.3"
+# Network, Bluetooth and sound: the same live state and actions the bar uses.
+services = { package = "brasa-services", path = "../services" }
+# One window: later starts hand their page over a socket.
+tokio = { version = "1", features = ["net", "io-util"] }
 # The screens, over wlr-output-management (the compositor speaks it; same
 # versions iced_layershell and the bar use).
 wayland-client = "0.31"

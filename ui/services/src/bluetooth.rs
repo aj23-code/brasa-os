@@ -36,6 +36,8 @@ pub struct State {
     pub available: bool,
     pub powered: bool,
     pub adapter: String,
+    /// What other devices see this computer as.
+    pub name: String,
     /// The adapter is looking for devices.
     pub discovering: bool,
     /// Paired devices, connected ones first.
@@ -81,6 +83,7 @@ pub async fn snapshot() -> State {
             state.powered = get_bool(a, "Powered");
             state.discovering = get_bool(a, "Discovering");
             state.adapter = path.to_string();
+            state.name = Some(get_string(a, "Alias")).filter(|s| !s.is_empty()).unwrap_or_else(|| get_string(a, "Name"));
         }
         if let Some(d) = ifaces.get(DEVICE) {
             let paired = get_bool(d, "Paired");
@@ -129,6 +132,20 @@ pub(crate) async fn watch(mut tx: mpsc::Sender<crate::Update>) {
 pub async fn set_powered(adapter: String, on: bool) -> zbus::Result<()> {
     let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
     util::set_prop(&conn, BLUEZ, &adapter, ADAPTER, "Powered", Value::from(on)).await
+}
+
+/// Change what other devices see this computer as.
+pub async fn set_name(adapter: String, name: String) -> zbus::Result<()> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    util::set_prop(&conn, BLUEZ, &adapter, ADAPTER, "Alias", Value::from(name)).await
+}
+
+/// Forget a paired device (it has to pair again to connect).
+pub async fn remove(adapter: String, device: Device) -> zbus::Result<()> {
+    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+    let path = ObjectPath::try_from(device.path.as_str())?;
+    conn.call_method(Some(BLUEZ), adapter.as_str(), Some(ADAPTER), "RemoveDevice", &(path,)).await?;
+    Ok(())
 }
 
 /// Nearest first (devices without a signal reading last), then by name.

@@ -97,9 +97,6 @@ in
       pkgs.foot # terminal (Super+Enter) until the core apps are chosen
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
-      # Interim settings the status menus open, until Brasa's Settings app.
-      pkgs.networkmanagerapplet # nm-connection-editor
-      pkgs.pavucontrol
     ];
     fonts.packages = [ pkgs.inter ];
     # Plasma linked these for its picker; the compositor reads them from here.

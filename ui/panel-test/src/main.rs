@@ -202,12 +202,19 @@ enum Message {
     InputVolumeRelease,
 }
 
-/// Settings apps for each area, best first. Brasa Settings (`brasa-settings`)
-/// takes over each area as its page is built; until then the interim tools.
-const NETWORK_SETTINGS: &[&str] = &["systemsettings", "nm-connection-editor"];
-const SOUND_SETTINGS: &[&str] = &["systemsettings", "pavucontrol"];
-const BLUETOOTH_SETTINGS: &[&str] = &["systemsettings", "blueman-manager"];
+/// Settings for each area, best first: Brasa Settings on its page (a command
+/// line: program, then arguments), else KDE's on Plasma.
+const NETWORK_SETTINGS: &[&str] = &["brasa-settings network", "systemsettings"];
+const SOUND_SETTINGS: &[&str] = &["brasa-settings sound", "systemsettings"];
+const BLUETOOTH_SETTINGS: &[&str] = &["brasa-settings bluetooth", "systemsettings"];
 const SETTINGS: &[&str] = &["brasa-settings", "systemsettings"];
+
+/// Start a command line from the lists above.
+fn start_line(line: &str) -> std::io::Result<()> {
+    let mut words = line.split_whitespace();
+    let cmd = words.next().unwrap_or_default();
+    apps::start(cmd, &words.collect::<Vec<_>>())
+}
 
 fn main() -> Result<(), iced_layershell::Error> {
     let part = match std::env::args().nth(1).as_deref() {
@@ -527,12 +534,23 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Close => return set_dropdown(panel, None),
         Message::Run(candidates) => {
             // Already open: bring its window forward instead of a second one.
-            if panel.toplevels.as_ref().is_some_and(|t| t.activate(|id| candidates.contains(&id))) {
-                return set_dropdown(panel, None);
-            }
-            match candidates.iter().find(|c| apps::start::<&str>(c, &[]).is_ok()) {
+            let open = panel.toplevels.as_ref().and_then(|t| {
+                candidates.iter().find(|c| {
+                    let program = c.split_whitespace().next().unwrap_or_default();
+                    t.activate(|id| id == program)
+                })
+            });
+            match open {
+                // Brasa Settings hands the page to the open window and exits.
+                Some(line) if line.starts_with("brasa-settings ") => {
+                    let _ = start_line(line);
+                }
                 Some(_) => {}
-                None => eprintln!("kindling: none of {candidates:?} could be started"),
+                None => {
+                    if !candidates.iter().any(|c| start_line(c).is_ok()) {
+                        eprintln!("kindling: none of {candidates:?} could be started");
+                    }
+                }
             }
             return set_dropdown(panel, None);
         }

@@ -23,6 +23,17 @@ pub struct State {
     /// The default input's volume and mute.
     pub input_volume: f32,
     pub input_muted: bool,
+    /// Apps playing sound now, each with its own volume.
+    pub streams: Vec<Stream>,
+}
+
+/// An app playing sound.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stream {
+    pub id: u32,
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +102,47 @@ fn parse_nodes(status: &str, section: &str) -> Vec<Output> {
     out
 }
 
+/// The playback streams under "Audio" in `wpctl status`: entries in
+/// "Streams:" whose ports send to an output ("output_FL > ...").
+pub(crate) fn parse_streams(status: &str) -> Vec<(u32, String)> {
+    let mut in_audio = false;
+    let mut in_streams = false;
+    let mut out: Vec<(u32, String, bool)> = Vec::new();
+    for line in status.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Audio" {
+            in_audio = true;
+            continue;
+        }
+        if trimmed == "Video" || trimmed == "Settings" {
+            in_audio = false;
+        }
+        if !in_audio {
+            continue;
+        }
+        if line.contains("├─") || line.contains("└─") {
+            in_streams = line.contains("Streams:");
+            continue;
+        }
+        if !in_streams {
+            continue;
+        }
+        let entry = trimmed.trim_start_matches('│').trim().trim_start_matches('*').trim();
+        let Some((id, rest)) = entry.split_once('.') else { continue };
+        let Ok(id) = id.trim().parse::<u32>() else { continue };
+        if rest.contains(" > ") || rest.contains(" < ") {
+            // A port of the stream above: playback ones point at an output.
+            if let Some(last) = out.last_mut() {
+                last.2 |= rest.contains(" > ");
+            }
+        } else {
+            let name = rest.split('[').next().unwrap_or(rest).trim().to_string();
+            out.push((id, name, false));
+        }
+    }
+    out.into_iter().filter(|(_, name, playback)| *playback && !name.is_empty()).map(|(id, name, _)| (id, name)).collect()
+}
+
 /// "Volume: 0.40" or "Volume: 0.40 [MUTED]".
 pub(crate) fn parse_volume(text: &str) -> Option<(f32, bool)> {
     let rest = text.trim().strip_prefix("Volume:")?.trim();
@@ -107,9 +159,14 @@ pub async fn snapshot() -> State {
         true => (0.0, false),
         false => wpctl(&["get-volume", SOURCE]).await.and_then(|s| parse_volume(&s)).unwrap_or((0.0, false)),
     };
+    let mut streams = Vec::new();
+    for (id, name) in parse_streams(&status) {
+        let (volume, muted) = wpctl(&["get-volume", &id.to_string()]).await.and_then(|s| parse_volume(&s)).unwrap_or((1.0, false));
+        streams.push(Stream { id, name, volume, muted });
+    }
     match volume {
-        Some((volume, muted)) if !outputs.is_empty() => State { available: true, volume, muted, outputs, inputs, input_volume, input_muted },
-        _ => State { outputs, inputs, input_volume, input_muted, ..State::default() },
+        Some((volume, muted)) if !outputs.is_empty() => State { available: true, volume, muted, outputs, inputs, input_volume, input_muted, streams },
+        _ => State { outputs, inputs, input_volume, input_muted, streams, ..State::default() },
     }
 }
 
@@ -154,6 +211,17 @@ pub async fn set_input_muted(muted: bool) {
     run(&["set-mute", SOURCE, if muted { "1" } else { "0" }]).await;
 }
 
+/// One app's volume.
+pub async fn set_stream_volume(id: u32, volume: f32) {
+    let v = format!("{:.2}", volume.clamp(0.0, 1.0));
+    run(&["set-volume", &id.to_string(), &v]).await;
+    run(&["set-mute", &id.to_string(), "0"]).await;
+}
+
+pub async fn set_stream_muted(id: u32, muted: bool) {
+    run(&["set-mute", &id.to_string(), if muted { "1" } else { "0" }]).await;
+}
+
 /// Make an output or input the default (ids are shared by both).
 pub async fn set_default(id: u32) {
     run(&["set-default", &id.to_string()]).await;
@@ -181,6 +249,11 @@ Audio
  ├─ Filters:
  │
  └─ Streams:
+        86. Firefox
+             87. output_FL       > Built-in Audio:playback_FL	[active]
+             88. output_FR       > Built-in Audio:playback_FR	[active]
+        90. Voice Recorder
+             91. input_FL        < Built-in Audio:capture_FL	[active]
 
 Video
  ├─ Devices:
@@ -198,6 +271,12 @@ Video
                 Output { id: 62, name: "LG Monitor (HDMI)".into(), default: false },
             ]
         );
+    }
+
+    #[test]
+    fn reads_playing_apps_only() {
+        assert_eq!(parse_streams(STATUS), vec![(86, "Firefox".to_string())]);
+        assert!(parse_streams("").is_empty());
     }
 
     #[test]

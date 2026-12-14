@@ -570,10 +570,12 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "brasa-config",
+ "brasa-services",
  "futures",
  "iced",
  "kindling",
  "serde_json",
+ "tokio",
  "wayland-client",
  "wayland-protocols-wlr",
 ]
