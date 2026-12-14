@@ -27,7 +27,7 @@ impl std::fmt::Display for Wait {
     }
 }
 
-const LOCK: [u64; 9] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 0];
+pub const LOCK: [u64; 9] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 0];
 const SCREEN_OFF: [u64; 9] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 0];
 const SCREEN_OFF_LOCKED: [u64; 7] = [10, 30, 60, 120, 300, 600, 0];
 
@@ -98,7 +98,10 @@ fn save(idle: &config::Idle) -> Result<(), String> {
     if let Some(problem) = problem {
         return Err(format!("Not saved, because the settings file couldn't be read: {problem}"));
     }
-    settings.idle = idle.clone();
+    // Only these three: the Power page keeps the sleep time in [idle] too.
+    settings.idle.lock_after = idle.lock_after;
+    settings.idle.screen_off_after = idle.screen_off_after;
+    settings.idle.screen_off_when_locked = idle.screen_off_when_locked;
     config::save_to(&path, &settings).map_err(|e| format!("Not saved: {e}"))
 }
 

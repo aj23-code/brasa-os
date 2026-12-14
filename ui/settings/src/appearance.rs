@@ -316,11 +316,16 @@ fn add_tile<'a>(look: Look) -> Element<'a, Message> {
         .into()
 }
 
-/// Ask the desktop's file chooser for a picture. None: cancelled.
+/// Ask the desktop's file chooser for a background picture. None: cancelled.
 async fn choose_picture() -> Result<Option<PathBuf>, String> {
+    pick_picture("Choose a background picture").await
+}
+
+/// Ask the desktop's file chooser for a picture. None: cancelled.
+pub async fn pick_picture(title: &str) -> Result<Option<PathBuf>, String> {
     use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
     let request = SelectedFiles::open_file()
-        .title("Choose a background picture")
+        .title(title)
         .accept_label("Use picture")
         .modal(true)
         .multiple(false)

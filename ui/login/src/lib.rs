@@ -84,6 +84,8 @@ fn pixels(path: &Path) -> u64 {
 /// What the card says and does.
 pub struct Card<'a, M> {
     pub initial: String,
+    /// Their picture (chosen in Settings), shown instead of the initial.
+    pub picture: Option<image::Handle>,
     pub name: &'a str,
     pub password: &'a str,
     /// Checking the password now: the field waits.
@@ -130,15 +132,19 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
     .spacing(space::XS)
     .align_x(Alignment::Center);
 
-    // The card: initial badge, name, password field, note.
-    let badge = container(kindling::styled(card.initial, type_scale::TITLE_2).color(p.accent.on_fill))
-        .center_x(72)
-        .center_y(72)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.accent.fill)),
-            border: iced::border::rounded(36),
-            ..container::Style::default()
-        });
+    // The card: picture (or initial badge), name, password field, note.
+    let badge: Element<'a, M> = match card.picture {
+        Some(handle) => image(handle).width(72).height(72).content_fit(iced::ContentFit::Cover).border_radius(36).into(),
+        None => container(kindling::styled(card.initial, type_scale::TITLE_2).color(p.accent.on_fill))
+            .center_x(72)
+            .center_y(72)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(p.accent.fill)),
+                border: iced::border::rounded(36),
+                ..container::Style::default()
+            })
+            .into(),
+    };
     let mut name_font = type_scale::HEADLINE.font();
     name_font.weight = iced::font::Weight::Semibold;
     let mut field = kindling::components::field(look, "Password", card.password, card.on_input)

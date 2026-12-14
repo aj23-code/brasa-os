@@ -107,6 +107,10 @@ icons! {
     Monitor => "monitor",
     Lock => "lock",
     Palette => "palette",
+    Users => "users",
+    Keyboard => "keyboard",
+    Apps => "squares-four",
+    Info => "info",
 }
 
 /// An icon at `size` desk px, drawn in `color`.

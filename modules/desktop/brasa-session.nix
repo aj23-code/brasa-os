@@ -49,6 +49,9 @@ let
     export GTK_USE_PORTAL=1
     # Wayland for apps that still default to X11.
     export MOZ_ENABLE_WAYLAND=1 NIXOS_OZONE_WL=1 QT_QPA_PLATFORM="wayland;xcb" SDL_VIDEODRIVER="wayland,x11"
+    # Logging out (logind ending the session) sends everything in it SIGTERM:
+    # this script outlives the compositor so it can stop the panels below.
+    trap : TERM HUP
     # Logs go to the journal (journalctl -t brasa-compositor).
     ${pkgs.systemd}/bin/systemd-cat -t brasa-compositor brasa-compositor --tty --desktop ${startArgs}
     status=$?
@@ -122,6 +125,9 @@ in
     # What the bar's status menus read: battery and power modes, Bluetooth.
     # (NetworkManager and PipeWire come from base.nix.)
     services.upower.enable = true;
+    # People's accounts for Settings' Users page (add, remove, name, picture,
+    # password), changed through polkit and Brasa's admin prompt.
+    services.accounts-daemon.enable = true;
     services.power-profiles-daemon.enable = lib.mkDefault true;
     hardware.bluetooth.enable = lib.mkDefault true;
 

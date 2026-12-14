@@ -10,6 +10,7 @@
 //! | Media     | MPRIS players (D-Bus, session bus)       | `media`      |
 //! | Notifications | Brasa's own server (D-Bus, session bus) | `notifications` |
 //! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
+//! | Accounts  | AccountsService (D-Bus, system bus)      | `users` |
 //!
 //! `portal` is the other way round: Brasa's settings portal backend, which
 //! tells apps Kindling's preferences (binary `brasa-portal`). `polkit` is
@@ -31,9 +32,13 @@ pub mod portal;
 pub mod power;
 pub mod sound;
 pub mod system;
+pub mod users;
 mod util;
 
 use futures::{channel::mpsc, Stream, StreamExt};
+
+/// The error the actions return (D-Bus), for callers without zbus of their own.
+pub use zbus::Error as ZbusError;
 
 /// A fresh state for one area.
 #[derive(Clone, Debug, PartialEq)]

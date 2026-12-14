@@ -4,7 +4,8 @@
 //! changed look (dark or light, accent, wallpaper) redraws everything; idle
 //! times are read where they are used.
 
-use brasa_config::{Settings, Watch};
+use brasa_config::{Input, Settings, Watch};
+use smithay::reexports::input::{AccelProfile, Device, DeviceCapability};
 
 use crate::output_management::HeadChange;
 use crate::state::Brasa;
@@ -32,9 +33,13 @@ pub fn check(state: &mut Brasa) {
     tracing::info!("settings changed");
     let displays_changed = settings.displays != state.settings.displays;
     let appearance_changed = settings.appearance != state.settings.appearance;
+    let input_changed = settings.input != state.settings.input;
     state.settings = settings;
     if appearance_changed {
         apply_appearance(state);
+    }
+    if input_changed {
+        apply_input(state);
     }
     if displays_changed {
         let changes = saved_changes(state);
@@ -79,4 +84,57 @@ fn apply_appearance(state: &mut Brasa) {
     }
     tracing::info!(mode = look.mode.name(), accent = look.accent.name(), "look changed");
     crate::backend::repaint_all(state);
+}
+
+/// XKB layout, variant and options: from Settings, else the session's
+/// (`XKB_DEFAULT_*`). With more than one layout, Super+Space switches.
+pub fn keyboard_layout(input: &Input, config: &crate::config::Config) -> (String, String, Option<String>) {
+    match input.xkb() {
+        Some((layouts, variants)) => {
+            let mut options: Vec<String> = config.keyboard_options.iter().cloned().collect();
+            if input.keyboard_layouts.len() > 1 {
+                options.push("grp:win_space_toggle".into());
+            }
+            (layouts, variants, Some(options.join(",")).filter(|o| !o.is_empty()))
+        }
+        None => (config.keyboard_layout.clone(), config.keyboard_variant.clone(), config.keyboard_options.clone()),
+    }
+}
+
+/// Set up a mouse or touchpad as Settings says. (Touchpads are the devices
+/// that can tap.)
+pub fn configure_device(device: &mut Device, input: &Input) {
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+    let touchpad = device.config_tap_finger_count() > 0;
+    let (speed, natural) = if touchpad { (input.touchpad_speed, input.touchpad_natural_scroll) } else { (input.mouse_speed, input.mouse_natural_scroll) };
+    if touchpad {
+        let _ = device.config_tap_set_enabled(input.touchpad_tap);
+    } else {
+        let _ = device.config_accel_set_profile(if input.mouse_acceleration { AccelProfile::Adaptive } else { AccelProfile::Flat });
+    }
+    if device.config_accel_is_available() {
+        let _ = device.config_accel_set_speed(speed.clamp(-1.0, 1.0));
+    }
+    if device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(natural);
+    }
+}
+
+/// The keyboard, mouse and touchpad settings changed: apply them now.
+fn apply_input(state: &mut Brasa) {
+    let input = state.settings.input.clone();
+    for device in crate::backend::input_devices(state) {
+        let mut device = device;
+        configure_device(&mut device, &input);
+    }
+    let Some(keyboard) = state.seat.get_keyboard() else { return };
+    let (layout, variant, options) = keyboard_layout(&input, &state.config);
+    let xkb = smithay::input::keyboard::XkbConfig { layout: &layout, variant: &variant, options, ..Default::default() };
+    if let Err(err) = keyboard.set_xkb_config(state, xkb) {
+        tracing::warn!(layout, "keyboard layout not applied: {err:?}");
+    }
+    keyboard.change_repeat_info(input.repeat_rate as i32, input.repeat_delay as i32);
+    tracing::info!(layout, "keyboard and pointer settings applied");
 }

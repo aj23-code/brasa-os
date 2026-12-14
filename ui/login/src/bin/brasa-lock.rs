@@ -121,6 +121,7 @@ fn view(lock: &Lock, _window: iced::window::Id) -> Element<'_, Message> {
         lock.now,
         Card {
             initial: lock.user.initial(),
+            picture: lock.user.picture(),
             name: &lock.user.full_name,
             password: &lock.password,
             busy: lock.busy,

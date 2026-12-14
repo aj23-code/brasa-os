@@ -71,6 +71,8 @@ enum Action {
     Lock,
     Quit,
     Vt(i32),
+    /// The power button (Settings decides what it does).
+    PowerButton,
 }
 
 /// Remembered between events.
@@ -90,6 +92,12 @@ impl Brasa {
             InputEvent::PointerMotionAbsolute { event } => self.on_absolute_motion::<I>(event),
             InputEvent::PointerButton { event } => self.on_button::<I>(event),
             InputEvent::PointerAxis { event } => self.on_axis::<I>(event),
+            InputEvent::SwitchToggle { event } => {
+                use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
+                if event.switch() == Some(Switch::Lid) && event.state() == SwitchState::On {
+                    crate::power::lid_closed(self);
+                }
+            }
             InputEvent::GestureSwipeBegin { event } => {
                 let pointer = self.pointer.clone();
                 pointer.gesture_swipe_begin(self, &GestureSwipeBeginEvent { serial: SERIAL_COUNTER.next_serial(), time: event.time_msec(), fingers: event.fingers() });
@@ -164,7 +172,13 @@ impl Brasa {
 
     fn run(&mut self, action: Action) {
         match action {
-            Action::Terminal => crate::spawn(std::slice::from_ref(&self.config.terminal), &self.socket_name),
+            Action::Terminal => {
+                // The terminal chosen in Settings, else the session's.
+                let chosen: Option<Vec<String>> = self.settings.apps.terminal.as_ref().map(|t| t.split_whitespace().map(str::to_string).collect()).filter(|v: &Vec<String>| !v.is_empty());
+                let cmd = chosen.unwrap_or_else(|| vec![self.config.terminal.clone()]);
+                crate::spawn(&cmd, &self.socket_name)
+            }
+            Action::PowerButton => crate::power::button(self),
             Action::Close => shell::close_focused(self),
             Action::Minimize => shell::minimize_focused(self),
             Action::Cycle => shell::cycle_windows(self),
@@ -552,6 +566,9 @@ impl Brasa {
 
 fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) -> Option<Action> {
     let key = latin.unwrap_or(sym);
+    if sym == keysyms::KEY_XF86PowerOff {
+        return Some(Action::PowerButton);
+    }
     if mods.ctrl && mods.alt && (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&sym) {
         return Some(Action::Vt((sym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
     }

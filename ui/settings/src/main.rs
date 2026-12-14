@@ -1,13 +1,13 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
-//! Usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock]
+//! Usage: brasa-settings [network | bluetooth | sound | displays | appearance |
+//!                        screen-lock | power | users | keyboard | default-apps | about]
 //!        (the page to open on; when Settings is already open it switches page)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
 //! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
-//! keyboard and mouse, default apps; updates, about. Built so far: Network,
-//! Bluetooth (shown when the computer has it), Sound, Displays, Appearance
-//! and Screen lock.
+//! keyboard and mouse, default apps; updates, about. Everything but Updates is
+//! built (Bluetooth shows only on computers that have it).
 //!
 //! The window follows the look chosen on the Appearance page as it changes.
 //!
@@ -15,15 +15,20 @@
 //! KINDLING_SIZE (desk, handheld, couch),
 //! KINDLING_FONT, KINDLING_DISPLAY_FONT (fonts).
 
+mod about;
 mod appearance;
 mod bluetooth;
+mod default_apps;
 mod displays;
+mod input;
 mod lock;
 mod network;
 mod outputs;
+mod power;
 mod single;
 mod sound;
 mod ui;
+mod users;
 
 use std::time::Duration;
 
@@ -42,10 +47,32 @@ enum PageId {
     Displays,
     Appearance,
     ScreenLock,
+    Power,
+    Users,
+    Keyboard,
+    DefaultApps,
+    About,
 }
 
 impl PageId {
-    const ALL: [PageId; 6] = [PageId::Network, PageId::Bluetooth, PageId::Sound, PageId::Displays, PageId::Appearance, PageId::ScreenLock];
+    const ALL: [PageId; 11] = [
+        PageId::Network,
+        PageId::Bluetooth,
+        PageId::Sound,
+        PageId::Displays,
+        PageId::Appearance,
+        PageId::ScreenLock,
+        PageId::Power,
+        PageId::Users,
+        PageId::Keyboard,
+        PageId::DefaultApps,
+        PageId::About,
+    ];
+
+    /// The sidebar's groups start before these pages.
+    fn starts_group(self) -> bool {
+        matches!(self, PageId::Displays | PageId::ScreenLock | PageId::Users | PageId::About)
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -55,6 +82,11 @@ impl PageId {
             PageId::Displays => "Displays",
             PageId::Appearance => "Appearance",
             PageId::ScreenLock => "Screen lock",
+            PageId::Power => "Power",
+            PageId::Users => "Users",
+            PageId::Keyboard => "Keyboard & mouse",
+            PageId::DefaultApps => "Default apps",
+            PageId::About => "About",
         }
     }
 
@@ -66,6 +98,11 @@ impl PageId {
             PageId::Displays => Icon::Monitor,
             PageId::Appearance => Icon::Palette,
             PageId::ScreenLock => Icon::Lock,
+            PageId::Power => Icon::Power,
+            PageId::Users => Icon::Users,
+            PageId::Keyboard => Icon::Keyboard,
+            PageId::DefaultApps => Icon::Apps,
+            PageId::About => Icon::Info,
         }
     }
 
@@ -77,6 +114,11 @@ impl PageId {
             "displays" => Some(PageId::Displays),
             "appearance" => Some(PageId::Appearance),
             "screen-lock" | "lock" => Some(PageId::ScreenLock),
+            "power" => Some(PageId::Power),
+            "users" => Some(PageId::Users),
+            "keyboard" | "mouse" => Some(PageId::Keyboard),
+            "default-apps" => Some(PageId::DefaultApps),
+            "about" => Some(PageId::About),
             _ => None,
         }
     }
@@ -92,6 +134,10 @@ enum Message {
     Network(network::Message),
     Bluetooth(bluetooth::Message),
     Sound(sound::Message),
+    Power(power::Message),
+    Users(users::Message),
+    Keyboard(input::Message),
+    DefaultApps(default_apps::Message),
     Displays(displays::Message),
     Appearance(appearance::Message),
     Lock(lock::Message),
@@ -106,6 +152,11 @@ struct Settings {
     network: network::Page,
     bluetooth: bluetooth::Page,
     sound: sound::Page,
+    power: power::Page,
+    users: users::Page,
+    keyboard: input::Page,
+    default_apps: default_apps::Page,
+    about: about::Page,
     displays: displays::Page,
     appearance: appearance::Page,
     lock: lock::Page,
@@ -116,7 +167,7 @@ fn main() -> iced::Result {
     let page = match &arg {
         None => PageId::Network,
         Some(arg) => PageId::from_arg(arg).unwrap_or_else(|| {
-            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock]");
+            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock | power | users | keyboard | default-apps | about]");
             std::process::exit(2);
         }),
     };
@@ -141,6 +192,11 @@ fn main() -> iced::Result {
                 network: network::Page::default(),
                 bluetooth: bluetooth::Page::default(),
                 sound: sound::Page::default(),
+                power: power::Page::load(),
+                users: users::Page::default(),
+                keyboard: input::Page::load(),
+                default_apps: default_apps::Page::load(),
+                about: about::Page::load(),
                 displays: displays::Page::default(),
                 appearance: appearance::Page::load(),
                 lock: lock::Page::load(),
@@ -186,6 +242,9 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
             match page {
                 PageId::Bluetooth => tasks.push(s.bluetooth.shown(true).map(Message::Bluetooth)),
                 PageId::Network => tasks.push(s.network.shown().map(Message::Network)),
+                PageId::Users => tasks.push(s.users.load().map(Message::Users)),
+                // Apps installed since are listed.
+                PageId::DefaultApps => s.default_apps = default_apps::Page::load(),
                 _ => {}
             }
             return Task::batch(tasks);
@@ -207,11 +266,16 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
                 return task;
             }
             services::Update::Sound(state) => return s.sound.update(sound::Message::State(state)).map(Message::Sound),
+            services::Update::Power(state) => return s.power.update(power::Message::State(state)).map(Message::Power),
             _ => {}
         },
         Message::Network(m) => return s.network.update(m).map(Message::Network),
         Message::Bluetooth(m) => return s.bluetooth.update(m).map(Message::Bluetooth),
         Message::Sound(m) => return s.sound.update(m).map(Message::Sound),
+        Message::Power(m) => return s.power.update(m).map(Message::Power),
+        Message::Users(m) => return s.users.update(m).map(Message::Users),
+        Message::Keyboard(m) => return s.keyboard.update(m).map(Message::Keyboard),
+        Message::DefaultApps(m) => return s.default_apps.update(m).map(Message::DefaultApps),
         Message::Displays(m) => s.displays.update(m),
         Message::Appearance(m) => {
             let task = s.appearance.update(m).map(Message::Appearance);
@@ -250,7 +314,10 @@ fn view(s: &Settings) -> Element<'_, Message> {
     let pages = PageId::ALL
         .iter()
         .filter(|&&id| id != PageId::Bluetooth || s.bluetooth.available())
-        .fold(column![].spacing(2), |c, &id| c.push(k::list_row(look, Some(id.icon()), id.name(), s.page == id, Message::Go(id))));
+        .fold(column![].spacing(2), |c, &id| {
+            let c = if id.starts_group() { c.push(Space::new().height(space::MD)) } else { c };
+            c.push(k::list_row(look, Some(id.icon()), id.name(), s.page == id, Message::Go(id)))
+        });
     let sidebar = container(pages).width(220).height(Length::Fill).padding(space::SM).style(move |_| container::Style {
         background: Some(Background::Color(p.surface[1])),
         ..container::Style::default()
@@ -260,6 +327,11 @@ fn view(s: &Settings) -> Element<'_, Message> {
         PageId::Bluetooth if s.bluetooth.available() => s.bluetooth.view(look).map(Message::Bluetooth),
         PageId::Bluetooth => column![ui::title("Bluetooth"), ui::card(look, ui::note(look, "This computer has no Bluetooth."))].spacing(space::LG).into(),
         PageId::Sound => s.sound.view(look).map(Message::Sound),
+        PageId::Power => s.power.view(look).map(Message::Power),
+        PageId::Users => s.users.view(look).map(Message::Users),
+        PageId::Keyboard => s.keyboard.view(look).map(Message::Keyboard),
+        PageId::DefaultApps => s.default_apps.view(look).map(Message::DefaultApps),
+        PageId::About => s.about.view(look),
         PageId::Displays => s.displays.view(look).map(Message::Displays),
         PageId::Appearance => s.appearance.view(look).map(Message::Appearance),
         PageId::ScreenLock => s.lock.view(look).map(Message::Lock),

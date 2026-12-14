@@ -27,3 +27,5 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 # Installed wallpapers' names (metadata.json).
 serde_json = "1"
+# Storage on the About page (statvfs).
+libc = "0.2"

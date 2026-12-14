@@ -44,6 +44,15 @@ pub async fn allowed() -> Allowed {
 /// Sleep, restart, shut down, or end this login session. Apps get no chance
 /// to object; the bar asks first for all but sleep.
 pub async fn power(what: Power) -> zbus::Result<()> {
+    let result = power_inner(what).await;
+    if let Err(e) = &result {
+        // stderr: the journal keeps it for the bar, which has no log set up.
+        eprintln!("brasa: {what:?} failed: {e}");
+    }
+    result
+}
+
+async fn power_inner(what: Power) -> zbus::Result<()> {
     let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
     let method = match what {
         Power::Sleep => "Suspend",
@@ -63,18 +72,26 @@ pub async fn power(what: Power) -> zbus::Result<()> {
 /// Lock this session: logind tells the session's lock screen to start
 /// (Brasa's brasa-lockd listens).
 pub async fn lock() -> zbus::Result<()> {
-    let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
-    let session = own_session(&conn).await?;
-    conn.call_method(Some(LOGIND), session.as_str(), Some(SESSION), "Lock", &()).await?;
-    Ok(())
+    let result = async {
+        let conn = util::system().await.ok_or(zbus::Error::Failure("no system bus".into()))?;
+        let session = own_session(&conn).await?;
+        conn.call_method(Some(LOGIND), session.as_str(), Some(SESSION), "Lock", &()).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = &result {
+        eprintln!("brasa: locking failed: {e}");
+    }
+    result
 }
 
-/// This program's login session.
+/// This program's login session. Programs the compositor starts are in it and
+/// know its id; the bar and the other panels run as systemd user services,
+/// outside it and without the id, so for them logind's "auto" names the
+/// person's graphical session (their display session).
 pub async fn own_session(conn: &zbus::Connection) -> zbus::Result<OwnedObjectPath> {
-    let reply = match std::env::var("XDG_SESSION_ID") {
-        Ok(id) if !id.is_empty() => conn.call_method(Some(LOGIND), LOGIND_PATH, Some(MANAGER), "GetSession", &(id,)).await?,
-        _ => conn.call_method(Some(LOGIND), LOGIND_PATH, Some(MANAGER), "GetSessionByPID", &(std::process::id(),)).await?,
-    };
+    let id = std::env::var("XDG_SESSION_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| "auto".into());
+    let reply = conn.call_method(Some(LOGIND), LOGIND_PATH, Some(MANAGER), "GetSession", &(id,)).await?;
     reply.body().deserialize()
 }
 

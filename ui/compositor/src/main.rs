@@ -23,6 +23,7 @@ mod settings;
 mod shell;
 mod state;
 mod theme;
+mod power;
 
 use std::{ffi::OsStr, process::Command};
 

@@ -13,6 +13,21 @@ impl User {
     pub fn initial(&self) -> String {
         self.full_name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
     }
+
+    /// The picture they chose in Settings (AccountsService keeps it, with no
+    /// file extension, so it is read as bytes and the format guessed). Read
+    /// once and kept, so the screen doesn't load it on every frame.
+    pub fn picture(&self) -> Option<iced::widget::image::Handle> {
+        thread_local! {
+            static PICTURES: std::cell::RefCell<std::collections::HashMap<String, Option<iced::widget::image::Handle>>> = Default::default();
+        }
+        PICTURES.with(|p| {
+            p.borrow_mut()
+                .entry(self.name.clone())
+                .or_insert_with(|| std::fs::read(std::path::Path::new("/var/lib/AccountsService/icons").join(&self.name)).ok().map(iced::widget::image::Handle::from_bytes))
+                .clone()
+        })
+    }
 }
 
 /// People's accounts: ordinary user ids (1000 to 59999) with a login shell.

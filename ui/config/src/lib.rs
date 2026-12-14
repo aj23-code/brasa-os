@@ -15,6 +15,25 @@
 //! lock_after = 300              # seconds without input before locking; 0 never
 //! screen_off_after = 600        # ...before the screens turn off; 0 never
 //! screen_off_when_locked = 60   # ...once locked; 0 never
+//! sleep_after = 0               # ...before the computer sleeps; 0 never
+//!
+//! [power]
+//! power_button = "shut-down"    # sleep, shut-down, lock or nothing
+//! lid = "sleep"                 # closing a laptop's lid: sleep, lock or nothing
+//!
+//! [input]
+//! keyboard_layouts = ["us", "de:nodeadkeys"]   # layout, or layout:variant; Super+Space switches
+//! repeat_delay = 400            # ms before a held key repeats
+//! repeat_rate = 30              # repeats a second
+//! mouse_speed = 0.0             # -1 (slow) to 1 (fast)
+//! mouse_acceleration = true
+//! mouse_natural_scroll = false
+//! touchpad_speed = 0.0
+//! touchpad_tap = true           # tap to click
+//! touchpad_natural_scroll = false
+//!
+//! [apps]
+//! terminal = "foot"             # what Super+Enter starts
 //!
 //! [[display]]
 //! id = "Dell Inc. DELL U2720Q 4XKD123"   # make, model, serial (or the connector, "HDMI-A-1")
@@ -38,6 +57,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Appearance::is_unset")]
     pub appearance: Appearance,
     pub idle: Idle,
+    #[serde(skip_serializing_if = "is_default")]
+    pub power: Power,
+    #[serde(skip_serializing_if = "is_default")]
+    pub input: Input,
+    #[serde(skip_serializing_if = "is_default")]
+    pub apps: Apps,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<Display>,
 }
@@ -100,12 +125,99 @@ pub struct Idle {
     pub screen_off_after: u64,
     /// Seconds before the screens turn off once locked; 0 never.
     pub screen_off_when_locked: u64,
+    /// Seconds before the computer sleeps; 0 never.
+    pub sleep_after: u64,
 }
 
 impl Default for Idle {
     fn default() -> Self {
-        Idle { lock_after: 300, screen_off_after: 600, screen_off_when_locked: 60 }
+        Idle { lock_after: 300, screen_off_after: 600, screen_off_when_locked: 60, sleep_after: 0 }
     }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    v == &T::default()
+}
+
+/// What pressing the power button or closing the lid does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerAction {
+    Sleep,
+    ShutDown,
+    Lock,
+    Nothing,
+}
+
+/// The power button and the lid (the session handles them instead of logind).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Power {
+    pub power_button: PowerAction,
+    /// Closing a laptop's lid (nothing happens while another screen is on).
+    pub lid: PowerAction,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        // What logind does by itself.
+        Power { power_button: PowerAction::ShutDown, lid: PowerAction::Sleep }
+    }
+}
+
+/// Keyboards, mice and touchpads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    /// XKB layouts, "layout" or "layout:variant"; empty: the session's.
+    pub keyboard_layouts: Vec<String>,
+    /// Milliseconds before a held key repeats.
+    pub repeat_delay: u32,
+    /// Repeats a second.
+    pub repeat_rate: u32,
+    /// -1 (slow) to 1 (fast).
+    pub mouse_speed: f64,
+    pub mouse_acceleration: bool,
+    pub mouse_natural_scroll: bool,
+    pub touchpad_speed: f64,
+    pub touchpad_tap: bool,
+    pub touchpad_natural_scroll: bool,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Input {
+            keyboard_layouts: Vec::new(),
+            repeat_delay: 400,
+            repeat_rate: 30,
+            mouse_speed: 0.0,
+            mouse_acceleration: true,
+            mouse_natural_scroll: false,
+            touchpad_speed: 0.0,
+            touchpad_tap: true,
+            touchpad_natural_scroll: false,
+        }
+    }
+}
+
+impl Input {
+    /// The layouts and variants as XKB wants them: ("us,de", ",nodeadkeys").
+    pub fn xkb(&self) -> Option<(String, String)> {
+        if self.keyboard_layouts.is_empty() {
+            return None;
+        }
+        let (layouts, variants): (Vec<&str>, Vec<&str>) = self.keyboard_layouts.iter().map(|l| l.split_once(':').unwrap_or((l.as_str(), ""))).unzip();
+        Some((layouts.join(","), variants.join(",")))
+    }
+}
+
+/// Default programs the session itself starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Apps {
+    /// What Super+Enter starts (a command); unset: the session's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 /// Seconds to a duration, 0 meaning never.
@@ -232,7 +344,10 @@ mod tests {
     fn reads_what_it_writes() {
         let s = Settings {
             appearance: Appearance::default(),
-            idle: Idle { lock_after: 120, screen_off_after: 0, screen_off_when_locked: 30 },
+            idle: Idle { lock_after: 120, screen_off_after: 0, screen_off_when_locked: 30, sleep_after: 900 },
+            power: Power { power_button: PowerAction::Sleep, lid: PowerAction::Nothing },
+            input: Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], touchpad_tap: false, ..Input::default() },
+            apps: Apps { terminal: Some("foot".into()) },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };
         assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
@@ -259,6 +374,17 @@ mod tests {
         assert!(!Settings::default().to_toml().contains("appearance"));
         let custom = Appearance { wallpaper: Some("/tmp/x.jpg".into()), ..Appearance::default() };
         assert_eq!(custom.wallpaper_path(), Some(PathBuf::from("/tmp/x.jpg")));
+    }
+
+    #[test]
+    fn layouts_join_for_xkb() {
+        let i = Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], ..Input::default() };
+        assert_eq!(i.xkb(), Some(("us,de".into(), ",nodeadkeys".into())));
+        assert_eq!(Input::default().xkb(), None);
+        assert!(!Settings::default().to_toml().contains("[power]"));
+        let p = Settings::parse("[power]\npower_button = \"nothing\"\n").unwrap();
+        assert_eq!(p.power.power_button, PowerAction::Nothing);
+        assert_eq!(p.power.lid, PowerAction::Sleep);
     }
 
     #[test]

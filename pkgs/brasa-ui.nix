@@ -32,6 +32,7 @@
   cryptsetup,
   wireplumber,
   linux-pam,
+  xkeyboard_config,
 }:
 
 let
@@ -101,6 +102,8 @@ rustPlatform.buildRustPackage {
     for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-settings; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
+    # Settings names keyboard layouts from xkeyboard-config's list.
+    wrapProgram $out/bin/brasa-settings --set-default BRASA_XKB_LIST ${xkeyboard_config}/share/X11/xkb/rules/evdev.lst
     # The bar's sound menu talks to PipeWire through WirePlumber's wpctl.
     for bin in kindling-panel-test brasa-status; do
       wrapProgram $out/bin/$bin --suffix PATH : ${lib.makeBinPath [ wireplumber ]}

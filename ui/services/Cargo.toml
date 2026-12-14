@@ -16,3 +16,5 @@ tracing = "0.1"
 serde = "1"
 # Colours and modes for the settings portal (brasa-portal) come from Kindling's tokens.
 kindling = { path = "../kindling" }
+# Passwords for AccountsService, hashed as /etc/shadow keeps them (SHA-512 crypt).
+sha-crypt = { version = "0.5", features = ["simple"] }

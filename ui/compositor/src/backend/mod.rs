@@ -102,6 +102,14 @@ pub fn apply_heads(state: &mut Brasa, changes: &[crate::output_management::HeadC
     }
 }
 
+/// Every input device (real seats only).
+pub fn input_devices(state: &Brasa) -> Vec<smithay::reexports::input::Device> {
+    match &state.backend {
+        Backend::Udev(u) => udev::input_devices(u),
+        _ => Vec::new(),
+    }
+}
+
 /// Draw every screen in full next time (the theme or wallpaper changed).
 pub fn repaint_all(state: &mut Brasa) {
     if let Backend::Udev(_) = &state.backend {

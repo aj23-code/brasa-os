@@ -57,6 +57,8 @@ pub struct UdevData {
     libinput: Option<Libinput>,
     gpu: Option<Gpu>,
     keyboards: Vec<smithay::reexports::input::Device>,
+    /// Every input device, to set up again when Settings changes.
+    devices: Vec<smithay::reexports::input::Device>,
 }
 
 struct Gpu {
@@ -191,7 +193,7 @@ impl UdevData {
 pub fn session() -> Result<Backend, String> {
     let (session, notifier) = LibSeatSession::new().map_err(|e| e.to_string())?;
     SESSION_NOTIFIER.with(|n| *n.borrow_mut() = Some(notifier));
-    Ok(Backend::Udev(UdevData { session, libinput: None, gpu: None, keyboards: Vec::new() }))
+    Ok(Backend::Udev(UdevData { session, libinput: None, gpu: None, keyboards: Vec::new(), devices: Vec::new() }))
 }
 
 thread_local! {
@@ -215,10 +217,14 @@ pub fn init(event_loop: &mut EventLoop<'static, Brasa>, state: &mut Brasa) -> Re
                     if device.has_capability(DeviceCapability::Keyboard) {
                         u.keyboards.push(device.clone());
                     }
-                    // Tap to click on touchpads, as people expect.
-                    let _ = device.config_tap_set_enabled(true);
+                    // Mice and touchpads as Settings says (tap to click by default).
+                    crate::settings::configure_device(device, &state.settings.input);
+                    u.devices.push(device.clone());
                 }
-                InputEvent::DeviceRemoved { device } => u.keyboards.retain(|d| d != device),
+                InputEvent::DeviceRemoved { device } => {
+                    u.keyboards.retain(|d| d != device);
+                    u.devices.retain(|d| d != device);
+                }
                 _ => {}
             }
         }
@@ -590,6 +596,10 @@ pub fn apply_heads(state: &mut Brasa, changes: &[HeadChange], test_only: bool) -
     screens_changed(state);
     state.queue_redraw_all();
     if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+pub fn input_devices(u: &UdevData) -> Vec<smithay::reexports::input::Device> {
+    u.devices.clone()
 }
 
 /// Draw every screen in full next frame.

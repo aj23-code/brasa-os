@@ -19,6 +19,8 @@ bitflags = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcursor = "0.3"
+# prctl, so the power-button inhibitor ends with the compositor.
+libc = "0.2"
 # Title bars are drawn on the CPU into a small texture: shapes with tiny-skia,
 # the title in Inter through cosmic-text (both already in the tree through iced).
 tiny-skia = "0.11"

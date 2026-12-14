@@ -203,6 +203,7 @@ fn view(g: &Greeter) -> Element<'_, Message> {
         g.now,
         Card {
             initial: user.map(|u| u.initial()).unwrap_or_default(),
+            picture: user.and_then(|u| u.picture()),
             name: user.map(|u| u.full_name.as_str()).unwrap_or("No one can log in"),
             password: &g.password,
             busy: g.busy,

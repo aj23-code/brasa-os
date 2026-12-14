@@ -122,6 +122,8 @@ pub struct Brasa {
     /// Brasa's settings file, and a watch on it.
     pub settings: brasa_config::Settings,
     pub settings_watch: brasa_config::Watch,
+    /// Holds logind's power-button and lid inhibitor (desktop mode).
+    pub power_keys: Option<std::process::Child>,
     /// Display settings for tools (wlr-output-management).
     pub output_management: crate::output_management::OutputManagementState,
 
@@ -192,19 +194,17 @@ impl Brasa {
         let output_management = crate::output_management::OutputManagementState::new(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
-        let xkb = XkbConfig {
-            layout: &config.keyboard_layout,
-            variant: &config.keyboard_variant,
-            options: config.keyboard_options.clone(),
-            ..Default::default()
-        };
+        // The layouts chosen in Settings, else the session's.
+        let (layout, variant, options) = crate::settings::keyboard_layout(&settings.input, &config);
+        let xkb = XkbConfig { layout: &layout, variant: &variant, options, ..Default::default() };
         let pointer = seat.add_pointer();
-        if let Err(err) = seat.add_keyboard(xkb, 400, 30) {
+        if let Err(err) = seat.add_keyboard(xkb, settings.input.repeat_delay as i32, settings.input.repeat_rate as i32) {
             warn!("keyboard layout {:?} failed ({err:?}), using the default", config.keyboard_layout);
             seat.add_keyboard(XkbConfig::default(), 400, 30).expect("no keyboard");
         }
 
         let foreign_toplevels = crate::foreign_toplevel::ForeignToplevelState::new(&dh);
+        let power_keys = if config.mode == ShellMode::Desktop { crate::power::take_over() } else { None };
         // The look chosen in Settings, else the session's default.
         let look = kindling::appearance::resolve(&settings.appearance);
         kindling::set_accent(look.accent);
@@ -250,6 +250,7 @@ impl Brasa {
             idle: Default::default(),
             settings,
             settings_watch,
+            power_keys,
             output_management,
             seat,
             pointer,

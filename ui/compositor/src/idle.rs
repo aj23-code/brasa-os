@@ -5,6 +5,8 @@
 //! 5 minutes, screens off after 10, or 1 minute once locked);
 //! `BRASA_LOCK_AFTER` (seconds, 0 never) overrides the lock time.
 //!
+//! After `sleep_after` the computer sleeps (once per idle stretch).
+//!
 //! Apps keep the screen awake while they show something worth watching (a
 //! video, a slideshow) with the idle-inhibit protocol; that counts only while
 //! the app's window is on screen.
@@ -28,11 +30,13 @@ pub struct IdleState {
     inhibitors: Vec<WlSurface>,
     /// The screens are off.
     pub screens_off: bool,
+    /// Sleep was asked for in this idle stretch.
+    slept: bool,
 }
 
 impl Default for IdleState {
     fn default() -> Self {
-        Self { last_activity: Instant::now(), lock_override: lock_override(std::env::var("BRASA_LOCK_AFTER").ok().as_deref()), inhibitors: Vec::new(), screens_off: false }
+        Self { last_activity: Instant::now(), lock_override: lock_override(std::env::var("BRASA_LOCK_AFTER").ok().as_deref()), inhibitors: Vec::new(), screens_off: false, slept: false }
     }
 }
 
@@ -46,6 +50,7 @@ impl IdleState {
     /// Someone used the keyboard, pointer or touchpad.
     pub fn activity(&mut self) {
         self.last_activity = Instant::now();
+        self.slept = false;
     }
 }
 
@@ -87,6 +92,12 @@ pub fn check(state: &mut Brasa) {
         tracing::info!("idle for {idle_for:?}; turning the screens off");
         state.idle.screens_off = true;
         crate::backend::set_screens_on(state, false);
+    }
+    // Sleep (the lock screen comes up first: brasa-lockd locks before sleep).
+    let sleep_after = brasa_config::after(state.settings.idle.sleep_after);
+    if !state.idle.slept && sleep_after.is_some_and(|after| idle_for >= after) {
+        state.idle.slept = true;
+        crate::power::act(state, brasa_config::PowerAction::Sleep, "idle; sleeping");
     }
 }
 
