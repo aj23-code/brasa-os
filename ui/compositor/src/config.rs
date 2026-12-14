@@ -13,7 +13,7 @@
 //!   KINDLING_MODE        dark (default) or light
 //!   BRASA_WALLPAPER      a wallpaper folder (KDE package layout, as made by
 //!                        pkgs/brasa-wallpapers.nix) or an image file
-//!   BRASA_TERMINAL       what Super+Enter starts (default: foot)
+//!   BRASA_TERMINAL       what Super+Enter starts (default: foot; the Brasa session sets cosmic-term)
 //!   XKB_DEFAULT_LAYOUT / XKB_DEFAULT_VARIANT / XKB_DEFAULT_OPTIONS  keyboard layout
 //!   XCURSOR_THEME, XCURSOR_SIZE  pointer theme
 

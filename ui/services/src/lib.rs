@@ -25,6 +25,7 @@
 
 pub mod app_themes;
 pub mod bluetooth;
+pub mod cosmic_settings;
 pub mod media;
 pub mod network;
 pub mod notifications;

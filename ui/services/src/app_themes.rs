@@ -9,6 +9,7 @@
 //! | `~/.config/gtk-4.0/gtk.css` | libadwaita apps: Kindling's colours for both modes |
 //! | `~/.config/qt5ct/`, `~/.config/qt6ct/` | Qt apps (`QT_QPA_PLATFORMTHEME=qt5ct`): Fusion in Kindling's colours, Inter, Adwaita icons |
 //! | `~/.config/kdeglobals`, `~/.local/share/color-schemes/Brasa.colors` | KDE apps: the colour scheme "Brasa" |
+//! | `~/.config/cosmic/com.system76.CosmicTheme.*` | COSMIC apps (Brasa's core apps): their dark and light themes, made by COSMIC's own theme builder from Kindling's colours, and which one is in use |
 //!
 //! A file someone has edited themselves (it no longer says "Written by
 //! brasa-portal", which qt5ct also drops when it saves) is left alone.
@@ -101,7 +102,61 @@ pub fn write_all(look: Appearance) -> Vec<String> {
         note(tool, qt(tool, look));
     }
     note("KDE colours", kde(look));
+    if let Err(e) = cosmic(look) {
+        problems.push(format!("COSMIC theme: {e}"));
+    }
     problems
+}
+
+/// COSMIC's dark and light themes in Kindling's colours, and which is in use.
+/// COSMIC apps watch these and switch while open. `brasa-cosmic-theme`
+/// (`ui/cosmic-theme`, a program of its own because COSMIC's libraries can't
+/// share Brasa's lockfile) runs COSMIC's own builder, which works out every
+/// shade from these base colours, and leaves a theme chosen in COSMIC's own
+/// settings alone.
+fn cosmic(look: Appearance) -> Result<(), String> {
+    let program = std::env::var("BRASA_COSMIC_THEME").unwrap_or_else(|_| "brasa-cosmic-theme".into());
+    let run = |args: Vec<String>| -> Result<(), String> {
+        let out = std::process::Command::new(&program).args(&args).output().map_err(|e| format!("{program}: {e}"))?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        }
+    };
+    for mode in [Mode::Dark, Mode::Light] {
+        run(cosmic_args(mode, look.accent))?;
+    }
+    run(vec!["use".into(), look.mode.name().into()])
+}
+
+/// `brasa-cosmic-theme theme <mode> key=value ...` for a mode and accent.
+fn cosmic_args(mode: Mode, accent: kindling::AccentColor) -> Vec<String> {
+    let p = mode.palette_in(accent);
+    let hex = |c| {
+        let [r, g, b, _] = kindling::app_themes::rgba(c).map(|v| (v * 255.0).round() as u8);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    use kindling::radius;
+    vec![
+        "theme".into(),
+        mode.name().into(),
+        // Pages on the base surface, cards on the card surface, things inside
+        // cards on the panel surface, as in Brasa's own windows.
+        format!("bg={}", hex(p.surface[0])),
+        format!("primary={}", hex(p.surface[1])),
+        format!("secondary={}", hex(p.surface[2])),
+        // Kindling's greys are warm: COSMIC tints its own with this.
+        format!("neutral={}", hex(p.text.secondary)),
+        format!("text={}", hex(p.text.primary)),
+        // The brand tone, as the portal announces it (COSMIC apps also take
+        // the portal's accent, so the two agree).
+        format!("accent={}", hex(p.accent.brand)),
+        format!("success={}", hex(p.status.success)),
+        format!("warning={}", hex(p.status.warning)),
+        format!("destructive={}", hex(p.status.danger_fill)),
+        // Chips, buttons and fields, cards, panels and windows.
+        format!("radii={},{},{},{}", radius::SM, radius::MD, radius::LG, radius::XL),
+    ]
 }
 
 /// The colour scheme's name in KDE.
@@ -284,6 +339,16 @@ mod tests {
         assert_eq!(merge_kdeglobals("[UiSettings]\nColorScheme=BreezeDark\n", look), None);
         assert!(new.contains("[UiSettings]\nColorScheme=Brasa"));
         assert!(merge_kdeglobals("", look).unwrap().starts_with("[General]\nColorScheme=Brasa"));
+    }
+
+    #[test]
+    fn cosmic_gets_kindlings_colours() {
+        let args = cosmic_args(Mode::Dark, kindling::AccentColor::Ember);
+        assert_eq!(&args[..2], ["theme", "dark"]);
+        assert!(args.contains(&"bg=#16120f".to_string()));
+        assert!(args.contains(&"accent=#e8590c".to_string()));
+        assert!(args.contains(&"radii=6,10,16,22".to_string()));
+        assert_eq!(args.len(), 12);
     }
 
     #[test]

@@ -17,12 +17,10 @@
   # minimize, focus), to test what the dock does without clicking.
   # notify-send sends test notifications to the popups.
   # GTK's widget factories and libadwaita's demo show Brasa's GTK themes
-  # (qt5ct and qt6ct, from the session, do the same for Qt); Dolphin shows
-  # its KDE colours.
+  # (qt5ct and qt6ct, from the session, do the same for Qt).
   environment.systemPackages = [
     pkgs.wlrctl
     pkgs.libnotify
-    pkgs.kdePackages.dolphin
     (pkgs.linkFarm "gtk-test-apps" [
       { name = "bin/gtk3-widget-factory"; path = "${pkgs.gtk3.dev}/bin/gtk3-widget-factory"; }
       { name = "bin/gtk4-widget-factory"; path = "${pkgs.gtk4.dev}/bin/gtk4-widget-factory"; }

@@ -1,7 +1,7 @@
 //! Keyboard, mouse and touchpad input: shortcuts, focus, title bars and edges.
 //!
 //! Shortcuts (Super is the Windows/Command key):
-//!   Super+Enter            open a terminal (BRASA_TERMINAL, default foot)
+//!   Super+Enter            open a terminal (chosen in Settings, else BRASA_TERMINAL: COSMIC Terminal in the Brasa session)
 //!   Super+Q, Alt+F4        close the focused window
 //!   Super+Tab              next window
 //!   Super+Up / Super+Down  maximise / restore

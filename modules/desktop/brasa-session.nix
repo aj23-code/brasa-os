@@ -37,6 +37,8 @@ let
     export XCURSOR_SIZE=''${XCURSOR_SIZE:-24}
     export XCURSOR_PATH=''${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}
     export KINDLING_MODE=''${KINDLING_MODE:-${cfg.compositor.theme}}
+    # Super+Enter's terminal unless one is chosen in Settings (Default apps).
+    export BRASA_TERMINAL=''${BRASA_TERMINAL:-cosmic-term}
     export BRASA_WALLPAPER=''${BRASA_WALLPAPER:-/run/current-system/sw/share/wallpapers/Brasa}
     # No GPU render node (a VM without a GPU, a broken driver): Kindling apps draw
     # on the CPU. wgpu on Mesa's software Vulkan draws them half-finished under
@@ -97,12 +99,35 @@ in
       brasaPkgs.brasa-wallpapers
       session
       pkgs.xwayland-satellite # X11 apps (Steam, older programs)
-      pkgs.foot # terminal (Super+Enter) until the core apps are chosen
+      # Brasa's core apps: COSMIC's (in Kindling's colours, written by
+      # brasa-portal through brasa-cosmic-theme), and Mission Center to see
+      # what is running. Pictures get a viewer of Brasa's own later; PDFs
+      # open in Firefox.
+      pkgs.cosmic-files # files, and archives
+      pkgs.cosmic-term # terminal (Super+Enter)
+      pkgs.cosmic-edit # text editor
+      pkgs.cosmic-player # music and videos
+      pkgs.mission-center # system monitor
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
       # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.
       pkgs.adw-gtk3
     ];
+    # What opens what, until someone picks otherwise in Settings (Default
+    # apps, which writes ~/.config/mimeapps.list): the core apps, and Firefox
+    # for the web and PDFs.
+    xdg.mime.defaultApplications =
+      let
+        files = "com.system76.CosmicFiles.desktop";
+        editor = "com.system76.CosmicEdit.desktop";
+        player = "com.system76.CosmicPlayer.desktop";
+        browser = "firefox.desktop";
+        each = app: types: lib.genAttrs types (_: app);
+      in
+      each files [ "inode/directory" ]
+      // each editor [ "text/plain" "text/markdown" "application/json" "application/x-shellscript" "text/x-log" ]
+      // each player [ "audio/mpeg" "audio/ogg" "audio/flac" "audio/x-wav" "audio/mp4" "audio/aac" "audio/opus" "video/mp4" "video/x-matroska" "video/webm" "video/ogg" "video/quicktime" "video/x-msvideo" ]
+      // each browser [ "text/html" "x-scheme-handler/http" "x-scheme-handler/https" "application/pdf" ];
     # Qt apps: qt5ct and qt6ct (QT_QPA_PLATFORMTHEME=qt5ct), set up by
     # brasa-portal with the Fusion style in Kindling's colours.
     qt = {
@@ -161,9 +186,10 @@ in
       # when an app first asks, because it also writes the GTK and Qt themes
       # (brasa-services' app_themes) that apps read as they start.
       brasa-portal = {
-        description = "Brasa portal: settings for apps, and GTK and Qt themes in Kindling's look";
+        description = "Brasa portal: settings for apps, and GTK, Qt, KDE and COSMIC themes in Kindling's look";
         partOf = [ "brasa-session.target" ];
         wantedBy = [ "brasa-session.target" ];
+        environment.BRASA_COSMIC_THEME = lib.getExe brasaPkgs.brasa-cosmic-theme;
         serviceConfig = {
           Type = "dbus";
           BusName = "org.freedesktop.impl.portal.desktop.brasa";

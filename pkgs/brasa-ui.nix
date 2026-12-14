@@ -4,7 +4,7 @@
 #   kindling-gallery      every Kindling component, dark and light (test VM only)
 #   brasa-compositor      Brasa's Wayland compositor (the Brasa session, modules/desktop/brasa-session.nix)
 #   brasa-status          what the status menus see (network, Bluetooth, sound, battery, media), and their actions
-#   brasa-portal          Brasa's xdg-desktop-portal backend (Settings: Kindling's mode, accent, title-bar buttons)
+#   brasa-portal          Brasa's xdg-desktop-portal backend (Settings: Kindling's look), and the GTK, Qt, KDE and COSMIC themes
 #   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
 #   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
 #   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password

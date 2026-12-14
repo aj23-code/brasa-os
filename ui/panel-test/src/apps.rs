@@ -9,15 +9,14 @@ use kindling::icons::Weight;
 use kindling::{icon, Icon, Mode};
 
 /// Pinned apps, by desktop-file id: the first installed one of each group
-/// (Plasma's apps, or what the Brasa session has). Groups with nothing installed
-/// are skipped. (Brasa's launcher joins the dock later; for now this is a plain
-/// Linux desktop.)
+/// (Brasa's core apps, else Plasma's on the interim desktop). Groups with
+/// nothing installed are skipped. (Brasa's launcher joins the dock later.)
 const PINNED: [&[&str]; 5] = [
-    &["org.kde.dolphin.desktop", "com.system76.CosmicFiles.desktop", "org.gnome.Nautilus.desktop"],
-    &["org.kde.konsole.desktop", "com.system76.CosmicTerm.desktop", "foot.desktop"],
+    &["com.system76.CosmicFiles.desktop", "org.kde.dolphin.desktop", "org.gnome.Nautilus.desktop"],
+    &["com.system76.CosmicTerm.desktop", "org.kde.konsole.desktop", "foot.desktop"],
     &["firefox.desktop"],
-    &["org.kde.discover.desktop"],
-    &["systemsettings.desktop"],
+    &["com.system76.CosmicStore.desktop", "org.kde.discover.desktop"],
+    &["brasa-settings.desktop", "systemsettings.desktop"],
 ];
 
 #[derive(Clone, Debug)]

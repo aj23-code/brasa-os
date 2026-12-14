@@ -28,6 +28,11 @@ fn css(c: Color) -> String {
     }
 }
 
+/// A colour as `[r, g, b, a]`, sRGB 0-1, for toolkits that take plain numbers.
+pub fn rgba(c: Color) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
 /// `#aarrggbb`, as Qt writes colours.
 fn qt(c: Color) -> String {
     let [r, g, b, a] = c.into_rgba8();

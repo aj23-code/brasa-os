@@ -1,0 +1,17 @@
+# brasa-cosmic-theme: writes COSMIC's theme (what the COSMIC apps, Brasa's core
+# apps, draw in) from colours brasa-portal passes it, using COSMIC's own theme
+# builder. A project of its own, outside the ui workspace: COSMIC's libraries
+# come from git and bring their own copy of iced, which can't share a
+# lockfile with the crates.io iced the rest of Brasa uses.
+[package]
+name = "brasa-cosmic-theme"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+# The libcosmic commit COSMIC 1.11 (the apps in nixpkgs) is built with.
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic.git", rev = "430f3d48a97d8779f9c1985473912e594ccca1ae", default-features = false }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic.git", rev = "430f3d48a97d8779f9c1985473912e594ccca1ae", default-features = false }
