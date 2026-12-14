@@ -1,8 +1,10 @@
 //! brasa-portal: Brasa's xdg-desktop-portal backend. For now it answers the
 //! Settings portal from Kindling and the look chosen in Settings (dark or
-//! light, accent colour, title-bar buttons; see `brasa_services::portal`),
-//! and tells apps when that look changes. xdg-desktop-portal starts it over
-//! D-Bus when an app first asks.
+//! light, accent colour, GTK theme, title-bar buttons; see
+//! `brasa_services::portal`), writes the GTK and Qt theme files for that look
+//! (`brasa_services::app_themes`), and tells apps when the look changes. It
+//! starts with the session (`brasa-portal.service`), or over D-Bus when an
+//! app asks first.
 
 use brasa_services::portal;
 
@@ -10,7 +12,8 @@ use brasa_services::portal;
 async fn main() {
     // The look chosen in Settings (else the session's), followed while running.
     let mut look = kindling::appearance::Follow::new();
-    let settings = portal::Settings { mode: look.current().mode };
+    portal::write_themes(look.current());
+    let settings = portal::Settings { look: look.current() };
     let served = async {
         zbus::connection::Builder::session()?.serve_at(portal::PATH, settings)?.name(portal::BUS_NAME)?.build().await
     };
@@ -18,7 +21,7 @@ async fn main() {
         Ok(conn) => loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             if let Some(now) = look.changed() {
-                if let Err(e) = portal::look_changed(&conn, now.mode).await {
+                if let Err(e) = portal::look_changed(&conn, now).await {
                     eprintln!("brasa-portal: could not announce the new look: {e}");
                 }
             }

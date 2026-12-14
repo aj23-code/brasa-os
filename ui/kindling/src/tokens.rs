@@ -22,6 +22,12 @@ impl Mode {
         &PALETTES[self as usize][accent() as usize]
     }
 
+    /// The token set for this mode in a given accent colour, whatever this
+    /// program draws in (for writing other toolkits' themes).
+    pub fn palette_in(self, accent: AccentColor) -> &'static Palette {
+        &PALETTES[self as usize][accent as usize]
+    }
+
     /// "dark" or "light", as the settings file and `KINDLING_MODE` spell it.
     pub fn name(self) -> &'static str {
         match self {

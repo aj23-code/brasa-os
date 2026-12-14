@@ -68,7 +68,9 @@ rustPlatform.buildRustPackage {
   # The lock screen checks passwords with PAM.
   buildInputs = [ wayland libxkbcommon udev libinput seatd libgbm libdrm linux-pam ];
 
-  # Register brasa-portal with xdg-desktop-portal, started over D-Bus.
+  # Register brasa-portal with xdg-desktop-portal. The Brasa session starts it
+  # (brasa-portal.service, which also writes the GTK and Qt themes); D-Bus
+  # starts that same service if an app asks first.
   postInstall = ''
     mkdir -p $out/share/xdg-desktop-portal/portals $out/share/dbus-1/services
     cat > $out/share/xdg-desktop-portal/portals/brasa.portal <<EOF
@@ -80,6 +82,7 @@ rustPlatform.buildRustPackage {
     [D-BUS Service]
     Name=org.freedesktop.impl.portal.desktop.brasa
     Exec=$out/bin/brasa-portal
+    SystemdService=brasa-portal.service
     EOF
     # Brasa Settings in app lists (and its window known to the dock).
     mkdir -p $out/share/applications

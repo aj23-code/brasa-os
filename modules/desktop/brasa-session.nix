@@ -100,7 +100,15 @@ in
       pkgs.foot # terminal (Super+Enter) until the core apps are chosen
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
+      # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.
+      pkgs.adw-gtk3
     ];
+    # Qt apps: qt5ct and qt6ct (QT_QPA_PLATFORMTHEME=qt5ct), set up by
+    # brasa-portal with the Fusion style in Kindling's colours.
+    qt = {
+      enable = true;
+      platformTheme = "qt5ct";
+    };
     fonts.packages = [ pkgs.inter ];
     # Plasma linked these for its picker; the compositor reads them from here.
     environment.pathsToLink = [ "/share/wallpapers" "/share/icons" ];
@@ -148,7 +156,22 @@ in
         Restart = "always";
         RestartSec = 1;
       };
-    }) cfg.compositor.panels);
+    }) cfg.compositor.panels) // {
+      # Brasa's portal (settings for apps) starts with the session rather than
+      # when an app first asks, because it also writes the GTK and Qt themes
+      # (brasa-services' app_themes) that apps read as they start.
+      brasa-portal = {
+        description = "Brasa portal: settings for apps, and GTK and Qt themes in Kindling's look";
+        partOf = [ "brasa-session.target" ];
+        wantedBy = [ "brasa-session.target" ];
+        serviceConfig = {
+          Type = "dbus";
+          BusName = "org.freedesktop.impl.portal.desktop.brasa";
+          ExecStart = "${brasaPkgs.brasa-ui}/bin/brasa-portal";
+          Restart = "on-failure";
+        };
+      };
+    };
 
     systemd.user.targets.brasa-session = {
       description = "Brasa session";
@@ -162,11 +185,15 @@ in
     # Apps that draw their own title bars (Firefox, GTK and GNOME apps) show
     # minimise, maximise and close, like Brasa's own title bars. They ask
     # Brasa's settings portal (brasa-portal, below), which also tells them
-    # dark or light and the accent colour from Kindling; GTK's own settings.ini
-    # is the fallback for apps that don't ask the portal.
+    # dark or light, the accent colour and Brasa's GTK theme from Kindling;
+    # GTK's own settings.ini is the fallback for apps that don't ask the portal
+    # (adw-gtk3 in the session's default mode).
     environment.etc."xdg/gtk-3.0/settings.ini".text = ''
       [Settings]
       gtk-decoration-layout=appmenu:minimize,maximize,close
+      gtk-theme-name=${if cfg.compositor.theme == "dark" then "adw-gtk3-dark" else "adw-gtk3"}
+      gtk-icon-theme-name=Adwaita
+      gtk-font-name=Inter 10.5
     '';
     environment.etc."xdg/gtk-4.0/settings.ini".text = ''
       [Settings]

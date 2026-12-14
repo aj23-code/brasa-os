@@ -10,6 +10,7 @@
 //! programs it starts; anywhere else panels use the heavier solid tint, which
 //! keeps text readable on its own, so a Kindling surface works on any compositor.
 
+pub mod app_themes;
 pub mod appearance;
 pub mod components;
 pub mod icons;

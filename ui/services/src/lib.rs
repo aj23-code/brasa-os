@@ -23,6 +23,7 @@
 //! functions in its module. A missing service (no BlueZ, no battery) is simply
 //! reported as absent, never as an error.
 
+pub mod app_themes;
 pub mod bluetooth;
 pub mod media;
 pub mod network;

@@ -11,16 +11,24 @@
 //! | `org.freedesktop.appearance` | `accent-color` | the accent colour's brand tone, as RGB 0-1 |
 //! | `org.freedesktop.appearance` | `contrast` | 0 (normal) |
 //! | `org.gnome.desktop.wm.preferences` | `button-layout` | minimise, maximise, close on the right |
+//! | `org.gnome.desktop.interface` | `gtk-theme` | Brasa's GTK theme for the look (`Brasa-dark-ember`; see `app_themes`) |
+//! | `org.gnome.desktop.interface` | `color-scheme` | `prefer-dark` or `prefer-light` |
+//! | `org.gnome.desktop.interface` | `icon-theme`, `cursor-theme`, `cursor-size`, `font-name` | Adwaita icons, the session's pointer, Inter 10.5 |
 //!
-//! The last namespace is GNOME's name for the setting: it is simply where GTK
-//! (and Firefox through it) looks for the button layout; nothing GNOME runs.
+//! The `org.gnome` namespaces are GNOME's names for these settings: they are
+//! simply where GTK (and Firefox through it) looks; nothing GNOME runs.
 //!
-//! When the look changes in Settings, the portal sends `SettingChanged` for
-//! the colour scheme and accent, so open apps switch without restarting.
+//! When the look changes in Settings, the portal writes the GTK, Qt and KDE
+//! theme files again and sends `SettingChanged` for the colour scheme, accent
+//! and GTK theme, so open apps switch without restarting (KDE apps once
+//! restarted).
 
 use std::collections::HashMap;
 
+use kindling::appearance::Appearance;
 use zbus::{interface, zvariant::OwnedValue};
+
+use crate::app_themes;
 
 pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.brasa";
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -29,12 +37,14 @@ pub const PATH: &str = "/org/freedesktop/portal/desktop";
 pub const BUTTON_LAYOUT: &str = "appmenu:minimize,maximize,close";
 
 /// The settings, by namespace and key.
-pub fn settings(mode: kindling::Mode) -> HashMap<&'static str, HashMap<&'static str, OwnedValue>> {
-    let accent = mode.palette().accent.brand;
-    let scheme: u32 = match mode {
-        kindling::Mode::Dark => 1,
-        kindling::Mode::Light => 2,
+pub fn settings(look: Appearance) -> HashMap<&'static str, HashMap<&'static str, OwnedValue>> {
+    let accent = look.mode.palette_in(look.accent).accent.brand;
+    let (scheme, gnome_scheme): (u32, &str) = match look.mode {
+        kindling::Mode::Dark => (1, "prefer-dark"),
+        kindling::Mode::Light => (2, "prefer-light"),
     };
+    let cursor = std::env::var("XCURSOR_THEME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "Adwaita".into());
+    let cursor_size = std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse::<i32>().ok()).unwrap_or(24);
     let value = |v: zbus::zvariant::Value<'_>| OwnedValue::try_from(v).expect("plain values convert");
     HashMap::from([
         (
@@ -46,6 +56,17 @@ pub fn settings(mode: kindling::Mode) -> HashMap<&'static str, HashMap<&'static 
             ]),
         ),
         ("org.gnome.desktop.wm.preferences", HashMap::from([("button-layout", value(BUTTON_LAYOUT.into()))])),
+        (
+            "org.gnome.desktop.interface",
+            HashMap::from([
+                ("gtk-theme", value(app_themes::gtk_theme(look).into())),
+                ("color-scheme", value(gnome_scheme.into())),
+                ("icon-theme", value(app_themes::ICON_THEME.into())),
+                ("cursor-theme", value(cursor.into())),
+                ("cursor-size", value(cursor_size.into())),
+                ("font-name", value(app_themes::FONT.into())),
+            ]),
+        ),
     ])
 }
 
@@ -66,7 +87,7 @@ pub enum PortalError {
 }
 
 pub struct Settings {
-    pub mode: kindling::Mode,
+    pub look: Appearance,
 }
 
 #[interface(name = "org.freedesktop.impl.portal.Settings")]
@@ -78,7 +99,7 @@ impl Settings {
 
     #[zbus(name = "ReadAll")]
     fn read_all(&self, namespaces: Vec<String>) -> HashMap<String, HashMap<String, OwnedValue>> {
-        settings(self.mode)
+        settings(self.look)
             .into_iter()
             .filter(|(ns, _)| wanted(ns, &namespaces))
             .map(|(ns, keys)| (ns.to_string(), keys.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
@@ -86,7 +107,7 @@ impl Settings {
     }
 
     fn read(&self, namespace: String, key: String) -> Result<OwnedValue, PortalError> {
-        settings(self.mode)
+        settings(self.look)
             .remove(namespace.as_str())
             .and_then(|mut keys| keys.remove(key.as_str()))
             .ok_or_else(|| PortalError::NotFound(format!("{namespace} {key}")))
@@ -96,15 +117,30 @@ impl Settings {
     pub async fn setting_changed(emitter: &zbus::object_server::SignalEmitter<'_>, namespace: &str, key: &str, value: zbus::zvariant::Value<'_>) -> zbus::Result<()>;
 }
 
-/// The look changed: answer with it from now on and tell the apps listening.
-pub async fn look_changed(conn: &zbus::Connection, mode: kindling::Mode) -> zbus::Result<()> {
+/// Write the GTK and Qt theme files for a look, logging what failed.
+pub fn write_themes(look: Appearance) {
+    for problem in app_themes::write_all(look) {
+        eprintln!("brasa-portal: {problem}");
+    }
+}
+
+/// The look changed: write the theme files, answer with it from now on and
+/// tell the apps listening.
+pub async fn look_changed(conn: &zbus::Connection, look: Appearance) -> zbus::Result<()> {
+    // First the files, so apps told of the new theme find it.
+    write_themes(look);
     let iface = conn.object_server().interface::<_, Settings>(PATH).await?;
-    iface.get_mut().await.mode = mode;
-    let mut all = settings(mode);
-    let appearance = all.remove("org.freedesktop.appearance").unwrap_or_default();
-    for key in ["color-scheme", "accent-color"] {
-        if let Some(v) = appearance.get(key) {
-            Settings::setting_changed(iface.signal_emitter(), "org.freedesktop.appearance", key, v.try_clone()?.into()).await?;
+    iface.get_mut().await.look = look;
+    let all = settings(look);
+    let changed = [
+        ("org.freedesktop.appearance", "color-scheme"),
+        ("org.freedesktop.appearance", "accent-color"),
+        ("org.gnome.desktop.interface", "color-scheme"),
+        ("org.gnome.desktop.interface", "gtk-theme"),
+    ];
+    for (namespace, key) in changed {
+        if let Some(v) = all.get(namespace).and_then(|keys| keys.get(key)) {
+            Settings::setting_changed(iface.signal_emitter(), namespace, key, v.try_clone()?.into()).await?;
         }
     }
     Ok(())
@@ -116,10 +152,12 @@ mod tests {
 
     #[test]
     fn answers_from_kindling() {
-        let dark = settings(kindling::Mode::Dark);
+        let dark = settings(Appearance { mode: kindling::Mode::Dark, accent: kindling::AccentColor::Ember });
         assert_eq!(u32::try_from(&dark["org.freedesktop.appearance"]["color-scheme"]).unwrap(), 1);
-        let light = settings(kindling::Mode::Light);
+        let light = settings(Appearance { mode: kindling::Mode::Light, accent: kindling::AccentColor::Blue });
         assert_eq!(u32::try_from(&light["org.freedesktop.appearance"]["color-scheme"]).unwrap(), 2);
+        let theme = String::try_from(light["org.gnome.desktop.interface"]["gtk-theme"].try_clone().unwrap()).unwrap();
+        assert_eq!(theme, "Brasa-light-blue");
         let layout = String::try_from(dark["org.gnome.desktop.wm.preferences"]["button-layout"].try_clone().unwrap()).unwrap();
         assert_eq!(layout, "appmenu:minimize,maximize,close");
     }
