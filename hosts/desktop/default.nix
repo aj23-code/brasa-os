@@ -1,7 +1,7 @@
 # The plain Brasa desktop: no gaming, no developer tools, no specific hardware.
 # This is what the desktop shell is designed and tested on (`./vm.sh start`).
 # It is a test configuration, not a machine: there is nothing to install it on.
-{ ... }:
+{ pkgs, ... }:
 {
   imports = [
     ./hardware.nix
@@ -9,4 +9,19 @@
   ];
 
   networking.hostName = "brasa-desktop";
+
+  # Test tools. wlrctl drives the compositor's window list from a terminal
+  # (wlrctl toplevel list, minimize, focus), to test what the dock does
+  # without clicking; notify-send sends test notifications to the popups;
+  # GTK's widget factories and libadwaita's demo show Brasa's GTK themes
+  # (qt5ct and qt6ct, from the session, do the same for Qt).
+  environment.systemPackages = [
+    pkgs.wlrctl
+    pkgs.libnotify
+    (pkgs.linkFarm "gtk-test-apps" [
+      { name = "bin/gtk3-widget-factory"; path = "${pkgs.gtk3.dev}/bin/gtk3-widget-factory"; }
+      { name = "bin/gtk4-widget-factory"; path = "${pkgs.gtk4.dev}/bin/gtk4-widget-factory"; }
+      { name = "bin/adwaita-1-demo"; path = "${pkgs.libadwaita.devdoc}/bin/adwaita-1-demo"; }
+    ])
+  ];
 }

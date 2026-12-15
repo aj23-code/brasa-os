@@ -56,7 +56,7 @@ They currently try `systemsettings` first, then the interim tool.
 
 ## Testing in the VM
 
-- `BRASA_VM_HOST=desktop-brasa BRASA_VM_SCREENS=2 ./vm.sh start` boots the Brasa
+- `BRASA_VM_SCREENS=2 ./vm.sh start` boots the Brasa
   session with two screens. Then run
   `BRASA_VNC_PORT=5901 python3 tools/vnc-input.py resize 1280 800`, because QEMU leaves
   the second output off until a viewer asks it for a size.

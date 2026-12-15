@@ -16,7 +16,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
 | Settings | System Settings | Brasa Settings: display, network, Bluetooth, sound, appearance (theme, accent, wallpaper), users, power, keyboard/mouse, default apps, updates | Started 2026-12-14 (`ui/settings`, `brasa-settings`): Displays (mode, refresh, scale, on/off, keep-or-go-back countdown, saved per screen), Appearance (dark/light, accent colour, background, all followed live by the compositor, panels, apps and the portal) Screen lock (idle times), and Network, Bluetooth and Sound (2026-12-14); the bar's settings items open them and the interim tools are gone. Power, Users, Keyboard & mouse, Default apps and About followed the same day. Waiting: Updates (needs an update mechanism for installed PCs) |
 | Core apps | Dolphin, Konsole, Kate, Gwenview, Ark, Discover | Files, terminal, editor, image viewer, archives, system monitor | Decided 2026-12-14: the COSMIC apps (COSMIC Files, which also opens and makes archives, Terminal, Text Editor, Media Player, Store), themed by Brasa through COSMIC's theme settings; an image viewer of Brasa's own in Kindling; Mission Center as the system monitor; PDFs open in Firefox. Installed and made the defaults the same day, in Kindling's colours (COSMIC's theme built by `brasa-cosmic-theme`, and brasa-portal standing in for the part of COSMIC's settings daemon that tells apps about changes). The Store with Flatpak and Flathub added the same day. Brasa's Image Viewer (`ui/viewer`) followed the same day |
 | Third-party look | Breeze | GTK and Qt themes generated from Kindling's tokens, cursor and app icon themes; Brasa's own apps get their own app icons | GTK and Qt done 2026-12-14: adw-gtk3 and libadwaita in Kindling's colours, qt5ct/qt6ct with Fusion in Kindling's colours, written by brasa-portal and followed live (libadwaita's accent on restart). Missing: pointer and icon themes (Adwaita for now), custom app icons for Brasa's own apps (done 2026-12-14 for Settings, the installer, Files and Store; the image viewer will get one). KDE apps' colour scheme (kdeglobals) added the same day, for coverage |
-| Leftovers | — | Replace the Plasma-only first-login wallpaper setter (`plasma-apply-wallpaperimage`); privacy audit of outbound connections (deferred until Plasma is gone) | Waiting |
+| Leftovers | — | Replace the Plasma-only first-login wallpaper setter (`plasma-apply-wallpaperimage`); privacy audit of outbound connections (deferred until Plasma is gone) | Wallpaper setter removed with Plasma (2026-12-15). Privacy audit: next |
 
 ## Order
 
@@ -51,6 +51,16 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    day. Blaze keeps Plasma until gaming works on our compositor: games nested in
    Gamescope on the desktop, and a Gamescope game-mode session (see below).
    Then the privacy pass (including what checking Flathub for updates sends).
+   **Done 2026-12-15, Blaze included:** the user chose to remove Plasma
+   everywhere now and fix what comes up rather than wait. `modules/desktop/session.nix`
+   (Plasma, SDDM, the first-login wallpaper setter) is gone, the `brasa.session`
+   switch with it, and the Brasa session is every machine's desktop, with its
+   bar, dock and notifications as session defaults (they were set only in the
+   test VM before) and Firefox. `hosts/desktop-brasa` folded into `hosts/desktop`.
+   Open because of it: Steam's Gamescope game-mode session is still configured
+   but the login screen only starts the Brasa session, so it can't be chosen
+   yet; no VRR or HDR on the desktop (games in Gamescope get them); the
+   wallpaper setter isn't needed (Brasa reads its own wallpapers).
 
 ## Compositor choice: Smithay
 

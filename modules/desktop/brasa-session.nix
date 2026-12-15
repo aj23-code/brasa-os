@@ -1,12 +1,13 @@
-# The Brasa session: Brasa's own compositor (ui/compositor) instead of Plasma.
-#   brasa.session = "brasa"      use it (default "plasma", the interim desktop)
-#   brasa.compositor.startup     shell programs started with it (bar, dock, ...)
+# The Brasa session: Brasa's own compositor (ui/compositor), its shell and
+# apps. The only desktop: Plasma was removed on 2026-12-15.
+#   brasa.compositor.panels      the shell's panels (bar, dock, notifications)
+#   brasa.compositor.startup     other programs started with the session
 # Login is greetd with Brasa's login screen (brasa-greeter, in the compositor's
 # kiosk mode); the lock screen is brasa-lock, started by brasa-lockd (and by
 # the compositor after 5 minutes idle). Apps asking for administrator rights
 # get brasa-admin-prompt through brasa-polkit-agent; saved passwords live in
 # oo7's keyring, unlocked at login. Settings is brasa-settings (in brasa-ui);
-# see docs/replacing-plasma.md for what is still to come. Only the test VM uses it so far.
+# see docs/replacing-plasma.md for what is still to come.
 { config, lib, pkgs, brasaPkgs, ... }:
 let
   cfg = config.brasa;
@@ -64,11 +65,6 @@ let
 in
 {
   options.brasa = {
-    session = lib.mkOption {
-      type = lib.types.enum [ "plasma" "brasa" ];
-      default = "plasma";
-      description = "Which desktop session to run: the interim KDE Plasma, or Brasa's own compositor.";
-    };
     compositor.startup = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -77,7 +73,9 @@ in
     };
     compositor.panels = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ ];
+      # The shell's menu bar, dock and notification popups (still built as
+      # the "panel-test" program from its first days).
+      default = [ "kindling-panel-test bar" "kindling-panel-test dock" "kindling-panel-test notifications" ];
       example = [ "kindling-panel-test bar" ];
       description = ''
         Shell panels (bar, dock, notification popups), each run as a systemd
@@ -93,7 +91,7 @@ in
     };
   };
 
-  config = lib.mkIf (cfg.session == "brasa") {
+  config = {
     environment.systemPackages = [
       brasaPkgs.brasa-ui
       brasaPkgs.brasa-wallpapers
@@ -240,6 +238,8 @@ in
     # Administrators install without a password (Flatpak's own polkit rule
     # for the wheel group); others are asked through Brasa's admin prompt.
     services.flatpak.enable = true;
+    # The web browser (and PDFs).
+    programs.firefox.enable = true;
     systemd.services.brasa-flathub = {
       description = "Flathub as the app source, and Brasa's look for Flatpak apps";
       wantedBy = [ "multi-user.target" ];
