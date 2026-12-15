@@ -17,10 +17,12 @@ pub mod users;
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, image, stack, Space};
+use iced::widget::{button, column, container, image, row, stack, Space};
 use iced::{Alignment, Background, Color, Element, Font, Length};
 use kindling::metrics::text as type_scale;
-use kindling::{space, Look, Material, Mode};
+use kindling::components::{self as k, ButtonKind};
+use kindling::icons::Weight;
+use kindling::{icon, space, Icon, Look, Material, Mode};
 
 /// The password field, for focusing it.
 pub const PASSWORD_FIELD: &str = "password";
@@ -81,6 +83,81 @@ fn pixels(path: &Path) -> u64 {
     parts.next().unwrap_or(0) * parts.next().unwrap_or(0)
 }
 
+/// The power choices in the screen's corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl Power {
+    pub const ALL: [Power; 3] = [Power::Sleep, Power::Restart, Power::ShutDown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Power::Sleep => "Sleep",
+            Power::Restart => "Restart",
+            Power::ShutDown => "Shut down",
+        }
+    }
+
+    /// Through logind (systemctl), which lets the person at the computer do
+    /// these from the login and lock screens.
+    fn verb(self) -> &'static str {
+        match self {
+            Power::Sleep => "suspend",
+            Power::Restart => "reboot",
+            Power::ShutDown => "poweroff",
+        }
+    }
+
+    /// Do it; what went wrong, if it didn't work, as a line for the card.
+    pub fn run(self) -> Option<String> {
+        let failed = match std::process::Command::new("systemctl").arg(self.verb()).output() {
+            Ok(out) if out.status.success() => return None,
+            Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            Err(e) => e.to_string(),
+        };
+        eprintln!("brasa-login: {} failed: {failed}", self.verb());
+        Some(format!("Couldn't {}.", self.label().to_lowercase()))
+    }
+}
+
+/// A round button that stays readable over any wallpaper.
+fn round_button<'a, M: Clone + 'a>(look: Look, glyph: Icon, on_press: M) -> button::Button<'a, M> {
+    let p = look.theme.palette();
+    button(container(icon(glyph, Weight::Regular, kindling::icons::size::MD, p.text.primary)).center(Length::Fill))
+        .width(44)
+        .height(44)
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| {
+            let glass = p.glass(Material::Thick).solid_tint;
+            let fill = match status {
+                button::Status::Hovered | button::Status::Pressed => p.surface[3],
+                _ => glass,
+            };
+            button::Style { background: Some(Background::Color(fill)), border: iced::border::rounded(22), text_color: p.text.primary, ..Default::default() }
+        })
+}
+
+/// The corner's power button, and above it, when `open`, its menu: Sleep,
+/// Restart, Shut down.
+pub fn power_corner<'a, M: Clone + 'a>(look: Look, open: bool, toggle: M, choose: fn(Power) -> M) -> Element<'a, M> {
+    let mode = look.theme;
+    let mut corner = column![].spacing(space::SM).align_x(Alignment::End);
+    if open {
+        let items = Power::ALL.into_iter().fold(column![].spacing(2), |c, power| c.push(k::menu_item(look, power.label(), None, false, false, choose(power))));
+        corner = corner.push(container(items).padding(space::XS).width(180).style(move |theme| {
+            let mut style = kindling::glass_style(mode, Material::Thick, kindling::radius::LG)(theme);
+            style.background = Some(Background::Color(mode.palette().glass(Material::Thick).solid_tint));
+            style
+        }));
+    }
+    corner.push(round_button(look, Icon::Power, toggle)).into()
+}
+
 /// What the card says and does.
 pub struct Card<'a, M> {
     pub initial: String,
@@ -96,7 +173,7 @@ pub struct Card<'a, M> {
     pub on_submit: M,
     /// Shown above the card (the login screen's choice of person).
     pub above: Option<Element<'a, M>>,
-    /// Shown at the bottom right (power buttons).
+    /// Shown at the bottom right (the power button, [`power_corner`]).
     pub corner: Option<Element<'a, M>>,
 }
 
@@ -152,15 +229,25 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
         .id(iced::widget::Id::new(PASSWORD_FIELD))
         .width(Length::Fill);
     if !card.busy {
-        field = field.on_submit(card.on_submit);
+        field = field.on_submit(card.on_submit.clone());
     }
-    let note = card.note.unwrap_or(if card.busy { "Checking…" } else { "Press Enter" });
+    // Enter logs in too; the arrow is there to click.
+    let go = k::icon_button(look, ButtonKind::Primary, Icon::ArrowRight, card.on_submit.clone())
+        .on_press_maybe((!card.busy && !card.password.is_empty()).then(|| card.on_submit.clone()));
+    let entry = row![field, go].spacing(space::SM).align_y(Alignment::Center);
+    // Only when there is something to say (checking, or what went wrong);
+    // the line keeps its place so the card doesn't jump.
+    let note: Element<'a, M> = match (card.note, card.busy) {
+        (Some(note), _) => kindling::styled(note, type_scale::FOOTNOTE).color(p.text.on_glass).into(),
+        (None, true) => kindling::styled("Checking…", type_scale::FOOTNOTE).color(p.text.on_glass).into(),
+        (None, false) => Space::new().height(type_scale::FOOTNOTE.line_height).into(),
+    };
     let inner = column![
         badge,
         kindling::styled(card.name, type_scale::HEADLINE).font(name_font),
         Space::new().height(space::XS),
-        field,
-        kindling::styled(note, type_scale::FOOTNOTE).color(p.text.on_glass),
+        entry,
+        note,
     ]
     .spacing(space::SM)
     .align_x(Alignment::Center);

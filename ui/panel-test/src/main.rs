@@ -88,6 +88,8 @@ struct Panel {
     now: DateTime<Local>,
     /// The pinned apps; `apps` adds the unpinned ones that have windows.
     pinned: Vec<App>,
+    /// When to look the dock's icons up again (after a look change).
+    icons_due: Option<std::time::Instant>,
     apps: Vec<App>,
     running: Vec<bool>,
     /// The compositor's window list, when it has one (Brasa's does).
@@ -316,6 +318,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 size_mode,
                 now: Local::now(),
                 pinned: dock_apps.clone(),
+                icons_due: None,
                 apps: dock_apps.clone(),
                 running,
                 toplevels,
@@ -442,6 +445,16 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Look => {
             if let Some(look) = panel.look.changed() {
                 panel.mode = look.mode;
+                // Brasa's app icons follow the accent colour: brasa-portal
+                // redraws them on the same change, so look them up again
+                // once it has.
+                if panel.part == Part::Dock {
+                    panel.icons_due = Some(std::time::Instant::now() + Duration::from_secs(2));
+                }
+            }
+            if panel.icons_due.is_some_and(|due| std::time::Instant::now() >= due) {
+                panel.icons_due = None;
+                panel.pinned = apps::dock_apps();
             }
         }
         Message::Tick => {

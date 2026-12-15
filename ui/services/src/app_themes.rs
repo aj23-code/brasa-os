@@ -9,6 +9,7 @@
 //! | `~/.config/gtk-4.0/gtk.css` | libadwaita apps: Kindling's colours for both modes |
 //! | `~/.config/qt5ct/`, `~/.config/qt6ct/` | Qt apps (`QT_QPA_PLATFORMTHEME=qt5ct`): Fusion in Kindling's colours, Inter, Adwaita icons |
 //! | `~/.config/kdeglobals`, `~/.local/share/color-schemes/Brasa.colors` | KDE apps: the colour scheme "Brasa" |
+//! | `~/.local/share/icons/hicolor/scalable/apps/brasa-*.svg` | Brasa's app icons in the accent colour |
 //! | `~/.config/cosmic/com.system76.CosmicTheme.*` | COSMIC apps (Brasa's core apps): their dark and light themes, made by COSMIC's own theme builder from Kindling's colours, and which one is in use |
 //!
 //! A file someone has edited themselves (it no longer says "Written by
@@ -102,6 +103,7 @@ pub fn write_all(look: Appearance) -> Vec<String> {
         note(tool, qt(tool, look));
     }
     note("KDE colours", kde(look));
+    note("app icons", icons(look));
     if let Err(e) = cosmic(look) {
         problems.push(format!("COSMIC theme: {e}"));
     }
@@ -157,6 +159,32 @@ fn cosmic_args(mode: Mode, accent: kindling::AccentColor) -> Vec<String> {
         // Chips, buttons and fields, cards, panels and windows.
         format!("radii={},{},{},{}", radius::SM, radius::MD, radius::LG, radius::XL),
     ]
+}
+
+/// Brasa's app icons (`brasa-*` in the system's hicolor theme, drawn in
+/// ember) in the chosen accent colour, in the person's own hicolor folder,
+/// which icon lookups (the dock's included) check first.
+fn icons(look: Appearance) -> std::io::Result<()> {
+    let user = xdg("XDG_DATA_HOME", ".local/share");
+    let theirs = user.join("icons/hicolor/scalable/apps");
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+    let system = dirs
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .chain([PathBuf::from("/run/current-system/sw/share")])
+        .filter(|d| *d != user)
+        .map(|d| d.join("icons/hicolor/scalable/apps"))
+        .find(|d| d.join("brasa-settings.svg").exists());
+    let Some(system) = system else { return Ok(()) };
+    for entry in std::fs::read_dir(&system)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("brasa-") && name.ends_with(".svg") {
+            let svg = std::fs::read_to_string(entry.path())?;
+            write(&theirs.join(&name), &kindling::app_themes::recolour_icon(&svg, look.accent))?;
+        }
+    }
+    Ok(())
 }
 
 /// The colour scheme's name in KDE.

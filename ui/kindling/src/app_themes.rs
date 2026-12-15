@@ -241,6 +241,26 @@ pub fn kde_groups(mode: Mode, accent: AccentColor) -> Vec<(String, Vec<(&'static
     ]
 }
 
+/// Ember's three tones as Brasa's app icons are drawn (`assets/icons/apps`):
+/// glow (amber), brand and fill.
+const ICON_EMBER: [&str; 3] = ["#F59F00", "#E8590C", "#C2470A"];
+
+/// A Brasa app icon in another accent colour: ember's glow, brand and fill
+/// swapped for the accent's (the coal tile and its rim stay).
+pub fn recolour_icon(svg: &str, accent: AccentColor) -> String {
+    let p = Mode::Dark.palette_in(accent);
+    let hex = |c: Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        format!("#{r:02X}{g:02X}{b:02X}")
+    };
+    let to = [hex(p.accent.glow), hex(p.accent.brand), hex(p.accent.fill)];
+    let mut out = svg.to_string();
+    for (from, to) in ICON_EMBER.iter().zip(to) {
+        out = out.replace(from, &to).replace(&from.to_lowercase(), &to);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +309,16 @@ mod tests {
         let selection = &groups.iter().find(|(g, _)| g == "Colors:Selection").unwrap().1;
         assert!(selection.contains(&("BackgroundNormal", "194,71,10".to_string())));
         assert!(selection.contains(&("ForegroundNegative", "255,255,255".to_string())));
+    }
+
+    #[test]
+    fn icons_take_the_accent() {
+        let svg = r##"<stop stop-color="#F59F00"/><stop stop-color="#E8590C"/><path fill="#c2470a"/><rect fill="#16120F"/>"##;
+        assert_eq!(recolour_icon(svg, AccentColor::Ember).to_uppercase(), svg.to_uppercase());
+        let blue = recolour_icon(svg, AccentColor::Blue);
+        assert!(blue.contains("#A5ACF4") && blue.contains("#4588E1") && blue.contains("#226DD0"));
+        assert!(blue.contains("#16120F"));
+        assert!(!blue.contains("#F59F00") && !blue.to_uppercase().contains("#C2470A"));
     }
 
     #[test]

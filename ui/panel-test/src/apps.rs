@@ -21,7 +21,9 @@ const PINNED: [&[&str]; 5] = [
 
 #[derive(Clone, Debug)]
 pub enum AppIcon {
-    Svg(PathBuf),
+    /// Read when found, so an icon redrawn in a new accent colour shows once
+    /// looked up again (a handle by path would keep iced's cached picture).
+    Svg(svg::Handle),
     Raster(PathBuf),
     Missing,
 }
@@ -39,7 +41,7 @@ impl AppIcon {
     /// The icon at `size`; a missing one is a plain tile with `fallback` on it.
     pub fn view<'a, M: 'a>(&self, mode: Mode, size: f32, fallback: Icon) -> Element<'a, M> {
         match self {
-            AppIcon::Svg(path) => svg(svg::Handle::from_path(path)).width(size).height(size).into(),
+            AppIcon::Svg(handle) => svg(handle.clone()).width(size).height(size).into(),
             AppIcon::Raster(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
             AppIcon::Missing => {
                 let p = mode.palette();
@@ -218,7 +220,10 @@ fn find_icon(name: &str) -> AppIcon {
 
 fn classify(path: PathBuf) -> AppIcon {
     if path.extension().is_some_and(|e| e == "svg") {
-        AppIcon::Svg(path)
+        match std::fs::read(&path) {
+            Ok(bytes) => AppIcon::Svg(svg::Handle::from_memory(bytes)),
+            Err(_) => AppIcon::Missing,
+        }
     } else {
         AppIcon::Raster(path)
     }

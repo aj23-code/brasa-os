@@ -118,6 +118,7 @@ icons! {
     FullScreen => "arrows-out",
     LeaveFullScreen => "arrows-in",
     Open => "folder-open",
+    ArrowRight => "arrow-right",
 }
 
 /// An icon at `size` desk px, drawn in `color`.

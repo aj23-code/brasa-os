@@ -1,12 +1,12 @@
 //! brasa-greeter: Brasa's login screen. greetd runs it inside Brasa's
 //! compositor (kiosk mode), where it is a full-screen panel holding the
 //! keyboard; it logs the chosen person in through greetd and starts their
-//! session (`BRASA_SESSION_CMD`, default `brasa-session`). Sleep, Restart
-//! and Shut Down sit at the bottom right.
+//! session (`BRASA_SESSION_CMD`, default `brasa-session`). The power button
+//! at the bottom right opens Sleep, Restart and Shut down.
 
 use std::time::Duration;
 
-use brasa_login::{greetd, users, Card, PASSWORD_FIELD};
+use brasa_login::{greetd, users, Card, Power, PASSWORD_FIELD};
 use chrono::{DateTime, Local};
 use iced::widget::{image, row};
 use iced::{Color, Element, Task, Theme};
@@ -14,6 +14,7 @@ use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use kindling::{ButtonKind, Look};
+
 
 struct Greeter {
     look: Look,
@@ -24,6 +25,8 @@ struct Greeter {
     password: String,
     busy: bool,
     note: Option<String>,
+    /// The power menu is open.
+    power_open: bool,
 }
 
 #[to_layer_message]
@@ -35,35 +38,8 @@ enum Message {
     Submit,
     LoggedIn(Result<(), String>),
     Opened,
+    TogglePower,
     Power(Power),
-}
-
-/// The login screen's power buttons.
-#[derive(Debug, Clone, Copy)]
-enum Power {
-    Sleep,
-    Restart,
-    ShutDown,
-}
-
-impl Power {
-    fn label(self) -> &'static str {
-        match self {
-            Power::Sleep => "Sleep",
-            Power::Restart => "Restart",
-            Power::ShutDown => "Shut Down",
-        }
-    }
-
-    /// Through logind, which lets the person at the computer do these
-    /// before anyone has logged in.
-    fn verb(self) -> &'static str {
-        match self {
-            Power::Sleep => "suspend",
-            Power::Restart => "reboot",
-            Power::ShutDown => "poweroff",
-        }
-    }
 }
 
 fn main() -> Result<(), iced_layershell::Error> {
@@ -95,6 +71,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 password: String::new(),
                 busy: false,
                 note: None,
+                power_open: false,
             };
             (greeter, iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD)))
         },
@@ -164,16 +141,10 @@ fn update(g: &mut Greeter, message: Message) -> Task<Message> {
             if g.busy {
                 return Task::none();
             }
-            let failed = match std::process::Command::new("systemctl").arg(p.verb()).output() {
-                Ok(out) if out.status.success() => None,
-                Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-                Err(e) => Some(e.to_string()),
-            };
-            g.note = failed.map(|e| {
-                eprintln!("brasa-greeter: {} failed: {e}", p.verb());
-                format!("Couldn't {}.", p.label().to_lowercase())
-            });
+            g.power_open = false;
+            g.note = p.run();
         }
+        Message::TogglePower => g.power_open = !g.power_open,
         Message::LoggedIn(Err(e)) => {
             g.busy = false;
             g.note = Some(e);
@@ -211,12 +182,7 @@ fn view(g: &Greeter) -> Element<'_, Message> {
             on_input: Message::Password,
             on_submit: Message::Submit,
             above,
-            corner: Some(
-                [Power::Sleep, Power::Restart, Power::ShutDown]
-                    .into_iter()
-                    .fold(row![].spacing(kindling::space::XS), |r, p| r.push(kindling::components::button(g.look, ButtonKind::Secondary, p.label(), Message::Power(p))))
-                    .into(),
-            ),
+            corner: Some(brasa_login::power_corner(g.look, g.power_open, Message::TogglePower, Message::Power)),
         },
     )
 }

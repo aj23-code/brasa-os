@@ -1,11 +1,12 @@
 //! brasa-lock: Brasa's lock screen. Locks the session (ext-session-lock), shows
 //! the wallpaper, time and the person's card on every screen, and unlocks once
-//! PAM accepts the password. If it crashes, Brasa's compositor keeps the
+//! PAM accepts the password. The power button at the bottom right opens
+//! Sleep, Restart and Shut down. If it crashes, Brasa's compositor keeps the
 //! session locked and starts it again.
 
 use std::time::Duration;
 
-use brasa_login::{users, Card, PASSWORD_FIELD};
+use brasa_login::{users, Card, Power, PASSWORD_FIELD};
 use chrono::{DateTime, Local};
 use iced::widget::image;
 use iced::{Color, Element, Task, Theme};
@@ -19,7 +20,9 @@ struct Lock {
     now: DateTime<Local>,
     password: String,
     busy: bool,
-    note: Option<&'static str>,
+    note: Option<String>,
+    /// The power menu is open.
+    power_open: bool,
 }
 
 #[to_session_message]
@@ -31,6 +34,8 @@ enum Message {
     Checked(bool),
     /// A screen's lock window opened: put the cursor in the password field.
     Opened,
+    TogglePower,
+    Power(Power),
 }
 
 fn main() -> Result<(), iced_sessionlock::Error> {
@@ -52,6 +57,7 @@ fn main() -> Result<(), iced_sessionlock::Error> {
                 password: String::new(),
                 busy: false,
                 note: None,
+                power_open: false,
             };
             (lock, iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD)))
         },
@@ -106,8 +112,13 @@ fn update(lock: &mut Lock, message: Message) -> Task<Message> {
         Message::Checked(true) => return Task::done(Message::UnLock),
         Message::Checked(false) => {
             lock.busy = false;
-            lock.note = Some("Wrong password. Try again.");
+            lock.note = Some("Wrong password. Try again.".into());
             return iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD));
+        }
+        Message::TogglePower => lock.power_open = !lock.power_open,
+        Message::Power(p) => {
+            lock.power_open = false;
+            lock.note = p.run();
         }
         Message::UnLock => {}
     }
@@ -125,11 +136,11 @@ fn view(lock: &Lock, _window: iced::window::Id) -> Element<'_, Message> {
             name: &lock.user.full_name,
             password: &lock.password,
             busy: lock.busy,
-            note: lock.note,
+            note: lock.note.as_deref(),
             on_input: Message::Password,
             on_submit: Message::Submit,
             above: None,
-            corner: None,
+            corner: Some(brasa_login::power_corner(lock.look, lock.power_open, Message::TogglePower, Message::Power)),
         },
     )
 }
