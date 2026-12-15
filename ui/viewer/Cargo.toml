@@ -1,0 +1,21 @@
+[package]
+name = "brasa-viewer"
+description = "Brasa's image viewer (Kindling): pictures with zoom, pan, rotate, and the rest of the folder"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "brasa-viewer"
+path = "src/main.rs"
+
+[dependencies]
+kindling = { path = "../kindling" }
+# The picture is drawn on a canvas (zoom, pan, double-click).
+iced = { workspace = true, features = ["canvas", "advanced"] }
+# Decoding (the formats the image crate reads), the camera's orientation, rotating.
+image = "0.25"
+# Decoding off the window's thread.
+tokio = { version = "1", features = ["rt"] }
+# The file chooser when started without a picture (xdg-desktop-portal).
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }

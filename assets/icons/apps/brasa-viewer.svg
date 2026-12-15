@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Image Viewer">
+  <defs>
+    <linearGradient id="coal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A2E26"/>
+      <stop offset="1" stop-color="#16120F"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F59F00"/>
+      <stop offset="1" stop-color="#E8590C"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE6D2" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFE6D2" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#coal)"/>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <rect x="24" y="30" width="80" height="68" rx="8" fill="none" stroke="url(#ember)" stroke-width="6"/>
+  <path d="M82.00 42.00 L88.93 46.00 L88.93 54.00 L82.00 58.00 L75.07 54.00 L75.07 46.00 Z" fill="#F59F00"/>
+  <path d="M30 92 L52 62 L66 80 L76 68 L98 92 Z" fill="url(#ember)" stroke="url(#ember)" stroke-width="4" stroke-linejoin="round"/>
+</svg>

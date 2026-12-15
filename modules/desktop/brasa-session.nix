@@ -101,8 +101,8 @@ in
       pkgs.xwayland-satellite # X11 apps (Steam, older programs)
       # Brasa's core apps: COSMIC's (in Kindling's colours, written by
       # brasa-portal through brasa-cosmic-theme), and Mission Center to see
-      # what is running. Pictures get a viewer of Brasa's own later; PDFs
-      # open in Firefox.
+      # what is running. Pictures open in Brasa's own viewer (brasa-ui);
+      # PDFs in Firefox.
       pkgs.cosmic-files # files, and archives
       pkgs.cosmic-term # terminal (Super+Enter)
       pkgs.cosmic-edit # text editor
@@ -130,11 +130,13 @@ in
         editor = "com.system76.CosmicEdit.desktop";
         player = "com.system76.CosmicPlayer.desktop";
         browser = "firefox.desktop";
+        pictures = "brasa-viewer.desktop";
         each = app: types: lib.genAttrs types (_: app);
       in
       each files [ "inode/directory" ]
       // each editor [ "text/plain" "text/markdown" "application/json" "application/x-shellscript" "text/x-log" ]
       // each player [ "audio/mpeg" "audio/ogg" "audio/flac" "audio/x-wav" "audio/mp4" "audio/aac" "audio/opus" "video/mp4" "video/x-matroska" "video/webm" "video/ogg" "video/quicktime" "video/x-msvideo" ]
+      // each pictures [ "image/jpeg" "image/png" "image/webp" "image/gif" "image/bmp" "image/tiff" "image/x-icon" "image/x-tga" "image/qoi" "image/x-portable-anymap" ]
       // each browser [ "text/html" "x-scheme-handler/http" "x-scheme-handler/https" "application/pdf" ];
     # Qt apps: qt5ct and qt6ct (QT_QPA_PLATFORMTHEME=qt5ct), set up by
     # brasa-portal with the Fusion style in Kindling's colours.

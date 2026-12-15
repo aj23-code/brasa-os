@@ -8,7 +8,8 @@
 #   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
 #   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
 #   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password
-#   brasa-settings        Brasa Settings (Displays, Screen lock so far)
+#   brasa-settings        Brasa Settings
+#   brasa-viewer          Brasa's image viewer (Image Viewer)
 {
   lib,
   rustPlatform,
@@ -96,6 +97,17 @@ rustPlatform.buildRustPackage {
     Icon=brasa-settings
     Categories=Settings;
     OnlyShowIn=Brasa;
+    EOF
+    # Brasa's image viewer, for pictures (the Brasa session makes it the default).
+    cat > $out/share/applications/brasa-viewer.desktop <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Image Viewer
+    Comment=Look at pictures, zoom in and step through a folder
+    Exec=brasa-viewer %f
+    Icon=brasa-viewer
+    Categories=Graphics;Viewer;
+    MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/qoi;image/x-portable-anymap;
     EOF
     # The installer in app lists on the installer's own desktop.
     cat > $out/share/applications/brasa-installer.desktop <<EOF

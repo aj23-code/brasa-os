@@ -111,6 +111,13 @@ icons! {
     Keyboard => "keyboard",
     Apps => "squares-four",
     Info => "info",
+    ZoomIn => "magnifying-glass-plus",
+    ZoomOut => "magnifying-glass-minus",
+    RotateLeft => "arrow-counter-clockwise",
+    RotateRight => "arrow-clockwise",
+    FullScreen => "arrows-out",
+    LeaveFullScreen => "arrows-in",
+    Open => "folder-open",
 }
 
 /// An icon at `size` desk px, drawn in `color`.
