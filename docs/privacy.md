@@ -67,11 +67,14 @@ no telemetry, ads, location, first-run pages or shortcut sites. The
 shortcut-site setting was tried in a throwaway profile; the rest in a fresh
 VM.
 
+## Decided
+
+- **Firefox's search engine** stays Google, which Firefox also contacts
+  ahead of any search. Another default (DuckDuckGo, say) would be one
+  policy line if that changes.
+
 ## Decisions still open
 
-- **Firefox's search engine** is Google, which Firefox also contacts ahead of
-  any search. Another default (DuckDuckGo, a privacy-first one) is one
-  policy line.
 - **Safe Browsing** could be turned off for no contact with Google at all,
   at the cost of the harmful-site warnings.
 - **Steam** (Blaze) talks to Valve whenever it runs, as it must.
