@@ -28,13 +28,16 @@
       extraGroups = [ "wheel" "video" "audio" "input" "networkmanager" ];
     };
 
-    # <hostname>.local
+    # Finds printers and other machines' <name>.local on the network. This
+    # computer announces its own name only when SSH is on, so it can be
+    # reached as <hostname>.local; otherwise it stays quiet (docs/privacy.md).
     services.avahi = {
       enable = true;
       nssmdns4 = true;
+      # Avahi announces by default unless told not to.
       settings.publish = {
-        "disable-publishing" = false;
-        "publish-addresses" = true;
+        "disable-publishing" = !config.brasa.ssh.enable;
+        "publish-addresses" = config.brasa.ssh.enable;
       };
     };
 

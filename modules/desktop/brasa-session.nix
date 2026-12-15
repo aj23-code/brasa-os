@@ -239,8 +239,55 @@ in
     # Administrators install without a password (Flatpak's own polkit rule
     # for the wheel group); others are asked through Brasa's admin prompt.
     services.flatpak.enable = true;
-    # The web browser (and PDFs).
-    programs.firefox.enable = true;
+    # The web browser (and PDFs), without Mozilla's telemetry, studies, ads,
+    # sponsored and recommended content, location lookups or preloaded
+    # shortcut sites (docs/privacy.md). Kept, because they do something for
+    # the person: Safe Browsing, Wi-Fi sign-in page detection, push
+    # notifications for sites that ask, the video-call codec (OpenH264).
+    programs.firefox = {
+      enable = true;
+      policies = {
+        DisableTelemetry = true;
+        DisableFirefoxStudies = true;
+        DisablePocket = true;
+        DontCheckDefaultBrowser = true;
+        FirefoxHome = {
+          SponsoredTopSites = false;
+          SponsoredPocket = false;
+          SponsoredStories = false;
+          Pocket = false;
+          Stories = false;
+        };
+        FirefoxSuggest = {
+          SponsoredSuggestions = false;
+          ImproveSuggest = false;
+        };
+        UserMessaging = {
+          ExtensionRecommendations = false;
+          FeatureRecommendations = false;
+          MoreFromMozilla = false;
+          UrlbarInterventions = false;
+          SkipOnboarding = true;
+        };
+        Preferences = {
+          # Working out the country from Mozilla's location service.
+          "browser.region.network.url" = { Value = ""; Status = "locked"; };
+          "browser.region.update.enabled" = { Value = false; Status = "locked"; };
+          # The new tab's default shortcut sites, fetched before anyone asks.
+          "browser.newtabpage.activity-stream.default.sites" = { Value = ""; Status = "default"; };
+          "browser.topsites.useRemoteSetting" = { Value = false; Status = "locked"; };
+          # Ads and sponsored placements in the new tab page.
+          "browser.newtabpage.activity-stream.showSponsored" = { Value = false; Status = "locked"; };
+          "browser.newtabpage.activity-stream.showSponsoredTopSites" = { Value = false; Status = "locked"; };
+          "browser.newtabpage.activity-stream.unifiedAds.tiles.enabled" = { Value = false; Status = "locked"; };
+          "browser.newtabpage.activity-stream.unifiedAds.spocs.enabled" = { Value = false; Status = "locked"; };
+          # Coverage and usage pings outside telemetry.
+          "toolkit.telemetry.coverage.opt-out" = { Value = true; Status = "locked"; };
+          "toolkit.coverage.opt-out" = { Value = true; Status = "locked"; };
+          "datareporting.usage.uploadEnabled" = { Value = false; Status = "locked"; };
+        };
+      };
+    };
     systemd.services.brasa-flathub = {
       description = "Flathub as the app source, and Brasa's look for Flatpak apps";
       wantedBy = [ "multi-user.target" ];

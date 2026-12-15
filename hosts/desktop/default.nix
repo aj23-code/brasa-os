@@ -18,6 +18,8 @@
   environment.systemPackages = [
     pkgs.wlrctl
     pkgs.libnotify
+    # Watches what the machine contacts (the privacy check, docs/privacy.md).
+    pkgs.tcpdump
     (pkgs.linkFarm "gtk-test-apps" [
       { name = "bin/gtk3-widget-factory"; path = "${pkgs.gtk3.dev}/bin/gtk3-widget-factory"; }
       { name = "bin/gtk4-widget-factory"; path = "${pkgs.gtk4.dev}/bin/gtk4-widget-factory"; }
