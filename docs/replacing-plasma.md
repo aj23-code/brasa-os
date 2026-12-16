@@ -9,7 +9,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
 
 | Area | Plasma piece | What Brasa needs | State (2026-12-09) |
 |---|---|---|---|
-| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | First version (2026-12-09, `ui/compositor`): desktop and kiosk modes, layer-shell, Kindling title bars, shadows, rounded corners, wallpaper, XWayland through xwayland-satellite; runs the test VM's session (`hosts/desktop-brasa`). Blur behind glass panels and the window list for the dock (minimise, running dots) added 2026-12-11. Missing: session lock, screen capture, output configuration, multi-GPU, fractional output scale, VRR/HDR. Not yet run on real hardware |
+| Compositor | KWin | Smithay compositor: window management, multi-monitor, scaling, XWayland (Steam, older apps), layer-shell (bar, dock), session lock, screen capture, VRR/HDR for Blaze | First version (2026-12-09, `ui/compositor`): desktop and kiosk modes, layer-shell, Kindling title bars, shadows, rounded corners, wallpaper, XWayland through xwayland-satellite; runs the test VM's session (`hosts/desktop-brasa`). Blur behind glass panels and the window list for the dock (minimise, running dots) added 2026-12-11. Missing: session lock, screen capture, output configuration, multi-GPU, fractional output scale, VRR/HDR. VRR for full-screen windows added 2026-12-16; HDR and tearing still missing. Not yet run on real hardware |
 | Shell | Plasma panel | Menu bar with app menus, dock, wallpaper layer, launcher/app grid, window switcher, workspaces, volume/brightness OSD, shortcuts | Bar, dock and status menus exist as a test (`ui/panel-test`, `ui/kindling/src/shell.rs`) with placeholder data. App menu (all apps in a grid with search, from the dock's first button) added 2026-12-15, with keeping, removing and rearranging the dock's apps. Motion for the dock, menus and app menu, and window open, close, minimise and maximise in the compositor, added the same day |
 | Status menus | Plasma applets | Live data: NetworkManager, BlueZ, PipeWire/WirePlumber (sound), UPower (battery), MPRIS (media), a notification daemon (`org.freedesktop.Notifications`) | Live (2026-12-11, `ui/services`): network, Bluetooth, sound, battery and power modes, media, with actions. Notification server, popups and the bell menu with do not disturb added 2026-12-12. Also 2026-12-12: Wi-Fi password prompt in the menu (WPA/WPA2/WPA3), Bluetooth nearby devices and pairing (the bar is the pairing agent), microphones in the sound menu, the Brasa menu's power items through logind with About Brasa, and a calendar under the clock. Missing: WEP (not planned); enterprise and hidden Wi-Fi are in Settings' Network page; Bluetooth PIN entry for old devices; lock screen; notification sounds and per-app notification settings |
 | Login and session | SDDM, KWallet, polkit agent | Login screen (greetd + a Kindling greeter), lock screen, secrets keyring, polkit agent, XDG portals (file chooser, screen share), session start via systemd user units | Done 2026-12-13 (`ui/login`): login screen (brasa-greeter on greetd), lock screen (brasa-lock, ext-session-lock, PAM, fail-safe) started by brasa-lockd (menu, Super+L, before sleep), session start through `brasa-session.target`, portals (Brasa settings portal; files and screen sharing through GTK's). 2026-12-13: lock after 5 minutes idle (compositor, honours idle-inhibit), Sleep/Restart/Shut Down on the login screen, polkit agent (brasa-polkit-agent + brasa-admin-prompt, through polkit's socket helper), keyring (oo7, unlocked by PAM at login). 2026-12-14: screens off when idle, settings file (`ui/config`), display settings while running (wlr-output-management, EDID identities, saved arrangements), panels as restarting user services. Missing: a Brasa prompt for oo7 when the keyring password differs from the login password |
@@ -48,8 +48,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    Bluetooth and Sound, then Power, Users, Keyboard & mouse, Default apps and About
    followed. Updates waits for an update mechanism. GTK and Qt theming done the same day, and the core apps chosen (see the table). COSMIC apps, Mission Center and the defaults installed the same day. The COSMIC Store with Flathub followed. Brasa's own app icons and Image Viewer followed. Next: remove Plasma from the Brasa machines once the VM is usable day to day (step 5).
 5. **Remove Plasma** from `modules/desktop/` once the Plasma-free VM is usable day to
-   day. Blaze keeps Plasma until gaming works on our compositor: games nested in
-   Gamescope on the desktop, and a Gamescope game-mode session (see below).
+   day. Blaze keeps Plasma until gaming works on our compositor (see "Games" below).
    Then the privacy pass (including what checking Flathub for updates sends).
    **Done 2026-12-15, Blaze included:** the user chose to remove Plasma
    everywhere now and fix what comes up rather than wait. `modules/desktop/session.nix`
@@ -57,8 +56,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    switch with it, and the Brasa session is every machine's desktop, with its
    bar, dock and notifications as session defaults (they were set only in the
    test VM before) and Firefox. `hosts/desktop-brasa` folded into `hosts/desktop`.
-   Open because of it: no VRR or HDR on the desktop (games in Gamescope get
-   them); the wallpaper setter isn't needed (Brasa reads its own wallpapers).
+   Open because of it: HDR and tearing on the desktop (VRR added 2026-12-16); the wallpaper setter isn't needed (Brasa reads its own wallpapers).
    Game mode waits for Brasa's own launcher: on Blaze it is a Gamescope session
    running that launcher full screen (see below), not Steam's own game mode, so
    the login screen gets a session choice only once the launcher exists (Blaze
@@ -75,22 +73,30 @@ wlroots is C; KWin is what we are leaving. Known gap: HDR and the Wayland
 colour-management protocol are still maturing in Smithay. Re-check its status when
 compositor work starts.
 
-## Games run through Gamescope
+## Games: on the desktop directly, Gamescope for game mode
 
-Don't reinvent game compositing: Gamescope (Valve, as on the Steam Deck) already does
-HDR, VRR, frame limiting, FSR upscaling, direct scanout and full-screen fixes, and is set
-up in `modules/desktop/gaming.nix`. It runs two ways:
+Decided 2026-12-16 (replacing the 2026-12-09 plan, which ran desktop games inside
+Gamescope too): don't build our own game compositor; Gamescope (Valve, as on the Steam
+Deck) already does HDR, VRR, frame limiting, FSR upscaling and the Steam integration a
+game session needs, and a Valve team keeps it up. Distros do the same (Bazzite and
+CachyOS boot handhelds into a Gamescope session; their desktops run games directly).
+So:
 
-- **Nested, on the desktop:** Gamescope is a window in our compositor and the game runs
-  inside it. Scaling, frame limits and VRR work; HDR needs our compositor to support
-  colour management, so desktop gaming is SDR until Smithay gets there.
-- **Session, as game mode:** Gamescope owns the screen (like SteamOS) and runs our
-  launcher full screen. HDR and VRR work fully from day one, independent of our
-  compositor. This is Blaze's "game mode", and possibly Spark's main interface (decide
-  when Spark work starts).
+- **Blaze's desktop:** games run directly in our compositor as ordinary (usually
+  full-screen) windows, as on KDE or GNOME. Done: full-screen windows are scanned out
+  directly when they can be, and variable refresh rate turns on while a full-screen
+  window is on top (screens that can switch it without a modeset; `BRASA_VRR=off`
+  turns it off). Still to do: tearing for games that ask (wp-tearing-control and async
+  page flips, which Smithay 0.7 lacks), and HDR (needs the Wayland colour-management
+  protocol in Smithay). Gamescope stays available as an optional wrapper for one game
+  (FSR, a frame cap).
+- **Game mode (Blaze; Spark too if chosen when Spark work starts):** a Gamescope
+  session owns the screen (like SteamOS) and runs Brasa's own launcher full screen.
+  HDR and VRR work fully there from day one, independent of our compositor. It waits
+  for the launcher.
 
 **Brasa in-game overlay:** possible in both modes. Nested, it is just one of our shell
-surfaces above the Gamescope window. In a Gamescope session, it uses Gamescope's
+surfaces above the Gamescope window. In a Gamescope session (game mode), it uses Gamescope's
 external-overlay hook (a window flagged as an overlay is drawn above the game; HHD's
 in-game menu on Bazzite works this way), so it must be an X11 window (iced can do that),
 and our launcher or input layer must hand controller focus to and from the overlay, the

@@ -691,6 +691,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     let blur = (!gpu.software && std::env::var_os("BRASA_NO_BLUR").is_none()).then_some(blur_cache);
     let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock, minimizing: minimized, closing };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
+    set_vrr(surface, vrr_wanted(scene.space, &output));
     let clear = render::clear_color(theme);
     if gpu.full_redraw || std::mem::take(&mut surface.repaint_all) {
         // A fresh full-screen backdrop each frame makes the whole frame count as
@@ -750,6 +751,37 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     if crate::anim::tick(state) {
         state.queue_redraw(&output);
     }
+}
+
+/// Variable refresh rate while a full-screen window (a game, a video) is on
+/// top: the screen waits for each of its frames instead of a fixed beat, so
+/// there's no stutter when the frame rate dips. Off on the desktop, where a
+/// steady beat is smoother for the pointer and animations. `BRASA_VRR=off`
+/// turns it off altogether. Only screens that can switch it without going
+/// blank (no modeset) get it.
+fn vrr_wanted(space: &smithay::desktop::Space<smithay::desktop::Window>, output: &Output) -> bool {
+    if std::env::var("BRASA_VRR").is_ok_and(|v| v == "off") {
+        return false;
+    }
+    space.elements_for_output(output).last().is_some_and(crate::shell::is_fullscreen)
+}
+
+fn set_vrr(surface: &mut OutputSurface, want: bool) {
+    let connector = surface.head.connector;
+    let name = surface.head.name.clone();
+    surface.drm.with_compositor(|c| {
+        if c.vrr_enabled() == want {
+            return;
+        }
+        let can = matches!(c.vrr_supported(connector), Ok(smithay::backend::drm::VrrSupport::Supported));
+        if want && !can {
+            return;
+        }
+        match c.use_vrr(want) {
+            Ok(()) => info!(output = name, on = want, "variable refresh rate"),
+            Err(err) => warn!(output = name, "could not switch variable refresh rate: {err}"),
+        }
+    });
 }
 
 fn set_redraw(state: &mut Brasa, crtc: crtc::Handle, redraw: Redraw) {
