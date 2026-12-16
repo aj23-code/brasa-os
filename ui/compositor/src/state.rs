@@ -142,6 +142,8 @@ pub struct Brasa {
     pub wallpaper: crate::render::Wallpaper,
     /// Blur textures behind glass panels, per output.
     pub blur_cache: std::collections::HashMap<String, crate::blur::OutputBlur>,
+    /// Closed windows fading out (pictures of their last frame).
+    pub closing: Vec<crate::anim::Closing>,
 }
 
 impl Brasa {
@@ -262,6 +264,7 @@ impl Brasa {
             cursors: crate::cursor::Cursors::load(),
             wallpaper,
             blur_cache: Default::default(),
+            closing: Vec::new(),
         }
     }
 

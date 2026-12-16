@@ -6,6 +6,7 @@
 //! separate Kindling programs drawn as layer-shell panels. See config.rs for the
 //! command line and input.rs for the shortcuts.
 
+mod anim;
 mod backend;
 mod blur;
 mod lock;

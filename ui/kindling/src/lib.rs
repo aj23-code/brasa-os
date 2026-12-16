@@ -18,6 +18,7 @@ pub mod metrics;
 pub mod motion;
 pub mod shell;
 pub mod tokens;
+pub mod transform;
 
 use iced::widget::{button, column, container, mouse_area, svg, text, Button, Container, Space, Svg, Text};
 use iced::{border, Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector};

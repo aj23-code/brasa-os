@@ -102,6 +102,14 @@ struct Panel {
     drag: Option<Drag>,
     /// The pointer across the dock's row of icons (desk px).
     pointer_x: f32,
+    /// Motion: each dock icon's size (growing on hover) and sideways offset
+    /// (sliding to a new place, or following the pointer while dragged), the
+    /// app-menu button's size, and when the open menu (bar or dock) appeared.
+    dock_sizes: Vec<kindling::motion::SpringState>,
+    dock_offsets: Vec<kindling::motion::SpringState>,
+    menu_size: kindling::motion::SpringState,
+    menu_entrance: Option<kindling::transform::Entrance>,
+    last_frame: Instant,
     apps: Vec<App>,
     running: Vec<bool>,
     /// The compositor's window list, when it has one (Brasa's does).
@@ -170,6 +178,8 @@ enum Message {
     CloseContext,
     OpenFromMenu(usize),
     Pin(usize, bool),
+    /// A frame of motion.
+    Frame,
     Hover(usize),
     Unhover(usize),
     Open(Dropdown),
@@ -337,6 +347,11 @@ fn main() -> Result<(), iced_layershell::Error> {
                 context: None,
                 drag: None,
                 pointer_x: 0.0,
+                dock_sizes: Vec::new(),
+                dock_offsets: Vec::new(),
+                menu_size: kindling::motion::SpringState::new(HOVER_SPRING, kindling::dock_icon::REST),
+                menu_entrance: None,
+                last_frame: Instant::now(),
                 apps: dock_apps.clone(),
                 running,
                 toplevels,
@@ -406,7 +421,9 @@ fn main() -> Result<(), iced_layershell::Error> {
             ]),
             _ => tick,
         };
-        iced::Subscription::batch([parts, look])
+        // Frames only while something moves.
+        let frames = if animating(state) { iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame) } else { iced::Subscription::none() };
+        iced::Subscription::batch([parts, look, frames])
     })
     .settings(settings)
     .run()
@@ -481,6 +498,34 @@ struct Drag {
     moved: bool,
 }
 
+/// Dock icons grow and slide on this spring.
+const HOVER_SPRING: kindling::motion::Spring = kindling::motion::Spring::SNAPPY;
+
+fn spring_at(value: f32) -> kindling::motion::SpringState {
+    kindling::motion::SpringState::new(HOVER_SPRING, value)
+}
+
+/// Whether anything is still moving (frames are asked for only then).
+fn animating(panel: &Panel) -> bool {
+    let moving = |s: &kindling::motion::SpringState| !s.is_settled(0.05);
+    panel.drag.is_some_and(|d| d.moved)
+        || panel.dock_sizes.iter().any(moving)
+        || panel.dock_offsets.iter().any(moving)
+        || moving(&panel.menu_size)
+        || panel.menu_entrance.is_some_and(|e| e.running(Duration::ZERO))
+}
+
+/// Give each dock icon its motion state, keeping those it had.
+fn fit_dock_motion(panel: &mut Panel) {
+    let n = panel.apps.len();
+    panel.dock_sizes.resize_with(n, || spring_at(kindling::dock_icon::REST));
+    panel.dock_offsets.resize_with(n, || spring_at(0.0));
+    for (i, s) in panel.dock_sizes.iter_mut().enumerate() {
+        s.target = if panel.hovered == Some(i) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
+    }
+    panel.menu_size.target = if panel.hovered == Some(MENU_BUTTON) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
+}
+
 /// How far the pointer moves before a press becomes a drag (desk px).
 const DRAG_START: f32 = 6.0;
 /// Height of the dock surface, and while an item's menu is open (room for
@@ -510,6 +555,7 @@ fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
     let changed = apps.len() != panel.apps.len();
     panel.apps = apps;
     panel.running = running;
+    fit_dock_motion(panel);
     if panel.context.is_some_and(|i| i >= panel.apps.len()) {
         panel.context = None;
     }
@@ -893,11 +939,27 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 let kept = panel.pinned.len();
                 if drag.index < kept && (at.x - drag.start_x).abs() > DRAG_START {
                     drag.moved = true;
-                    // It goes to the kept app's place the pointer is over.
-                    if let Some(to) = panel.hovered.filter(|&h| h < kept && h != drag.index) {
-                        let app = panel.pinned.remove(drag.index);
+                    // It goes to the kept app's place the pointer is over; the
+                    // icons it passes slide over to make room.
+                    let step = kindling::dock_icon::HOVER + space::XS;
+                    let to = (((at.x - dock_slot_x(0)) / step).floor().max(0.0) as usize).min(kept - 1);
+                    if to != drag.index {
+                        let from = drag.index;
+                        let app = panel.pinned.remove(from);
                         panel.pinned.insert(to, app);
+                        if from < panel.dock_offsets.len() && to < panel.dock_offsets.len() {
+                            let o = panel.dock_offsets.remove(from);
+                            panel.dock_offsets.insert(to, o);
+                            let s = panel.dock_sizes.remove(from);
+                            panel.dock_sizes.insert(to, s);
+                            let shift = if to < from { -step } else { step };
+                            let (lo, hi) = if to < from { (to + 1, from) } else { (from, to - 1) };
+                            for k in lo..=hi {
+                                panel.dock_offsets[k].position += shift;
+                            }
+                        }
                         drag.index = to;
+                        panel.hovered = Some(to);
                         return refresh_dock(panel, false);
                     }
                 }
@@ -905,6 +967,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::Release => {
             if let Some(drag) = panel.drag.take() {
+                if let Some(o) = panel.dock_offsets.get_mut(drag.index) {
+                    o.target = 0.0;
+                }
                 if drag.moved {
                     apps::save_pinned(panel.pinned.iter().filter_map(|a| a.desktop.clone()).collect());
                     // The dock's own save isn't news to it.
@@ -917,6 +982,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Context(i) => {
             panel.drag = None;
             panel.context = if panel.context == Some(i) { None } else { Some(i) };
+            panel.menu_entrance = panel.context.map(|_| kindling::transform::Entrance::start(kindling::motion::duration::BASE, kindling::motion::Curve::Spring(kindling::motion::Spring::SNAPPY)));
             return refresh_dock(panel, true);
         }
         Message::OpenFromMenu(i) => {
@@ -937,10 +1003,34 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             }
             return refresh_dock(panel, true);
         }
-        Message::Hover(i) => panel.hovered = Some(i),
+        Message::Frame => {
+            let now = Instant::now();
+            // The first frame after a rest counts as one frame, not the rest.
+            let dt = (now - panel.last_frame).as_secs_f32();
+            let dt = if dt > 0.05 { 0.016 } else { dt };
+            let dt = dt / kindling::motion::slow();
+            panel.last_frame = now;
+            for s in panel.dock_sizes.iter_mut().chain(panel.dock_offsets.iter_mut()).chain(std::iter::once(&mut panel.menu_size)) {
+                s.step(dt);
+            }
+            if let Some(drag) = panel.drag.filter(|d| d.moved) {
+                // The dragged icon stays under the pointer.
+                if let Some(o) = panel.dock_offsets.get_mut(drag.index) {
+                    *o = spring_at(panel.pointer_x - dock_slot_x(drag.index) - kindling::dock_icon::HOVER / 2.0);
+                }
+            }
+            if panel.menu_entrance.is_some_and(|e| !e.running(Duration::ZERO)) {
+                panel.menu_entrance = None;
+            }
+        }
+        Message::Hover(i) => {
+            panel.hovered = Some(i);
+            fit_dock_motion(panel);
+        }
         Message::Unhover(i) => {
             if panel.hovered == Some(i) {
                 panel.hovered = None;
+                fit_dock_motion(panel);
             }
         }
         _ => {}
@@ -977,6 +1067,9 @@ fn keyboard(panel: &Panel) -> Task<Message> {
 fn set_dropdown(panel: &mut Panel, next: Option<Dropdown>) -> Task<Message> {
     let was = panel.dropdown;
     panel.dropdown = next;
+    if next.is_some() && next != was {
+        panel.menu_entrance = Some(kindling::transform::Entrance::start(kindling::motion::duration::BASE, kindling::motion::Curve::Spring(kindling::motion::Spring::SNAPPY)));
+    }
     let mut tasks = vec![resize_bar(panel)];
     if was == next {
         return Task::batch(tasks);
@@ -1092,7 +1185,7 @@ fn pill(panel: &Panel) -> Element<'_, Message> {
 fn dock(panel: &Panel) -> Element<'_, Message> {
     let mode = panel.mode;
     // The app menu's button always comes first, apart from the apps.
-    let menu_size = if panel.hovered == Some(MENU_BUTTON) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
+    let menu_size = panel.menu_size.position;
     let menu = kindling::dock_item(
         mode,
         panel.menu_icon.view(mode, menu_size, Icon::Apps),
@@ -1103,7 +1196,8 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     );
     let first = row![menu, Space::new().width(MENU_GAP)].spacing(space::XS).align_y(Alignment::End);
     let items = panel.apps.iter().enumerate().fold(first, |r, (i, app)| {
-        let size = if panel.hovered == Some(i) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
+        let size = panel.dock_sizes.get(i).map_or(kindling::dock_icon::REST, |s| s.position);
+        let offset = panel.dock_offsets.get(i).map_or(0.0, |s| s.position);
         let running = panel.running.get(i).copied().unwrap_or(false);
         // Presses are handled here, not by a button, to tell a click (on
         // release) from a drag; right-click opens the item's menu.
@@ -1113,7 +1207,7 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
             .on_right_press(Message::Context(i))
             .on_enter(Message::Hover(i))
             .on_exit(Message::Unhover(i));
-        r.push(item)
+        r.push(kindling::transform::transform(item).offset(offset, 0.0))
     });
     // The row reports the pointer, for dragging; a release anywhere ends it.
     let items = iced::widget::mouse_area(items).on_move(Message::Move).on_release(Message::Release);
@@ -1137,7 +1231,9 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     let row_w = dock_slot_x(panel.apps.len()) - space::XS;
     let center = (width - row_w) / 2.0 + dock_slot_x(i) + kindling::dock_icon::HOVER / 2.0;
     let left = (center - DOCK_MENU_WIDTH / 2.0).clamp(0.0, (width - DOCK_MENU_WIDTH).max(0.0));
-    let menu = iced::widget::container(k::menu(look, entries).width(DOCK_MENU_WIDTH))
+    let p = panel.menu_entrance.map_or(1.0, |e| e.progress());
+    let grown = kindling::transform::transform(k::menu(look, entries).width(DOCK_MENU_WIDTH)).scale(0.94 + 0.06 * p).offset(0.0, 6.0 * (1.0 - p));
+    let menu = iced::widget::container(grown)
         .padding(iced::Padding { left, ..iced::Padding::ZERO })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1164,13 +1260,10 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     // Status icons from live state.
-    let wifi_icon = if !net.wifi_enabled {
-        Icon::WifiOff
-    } else {
-        match net.wifi_strength() {
-            Some(s) => wifi_glyph(s),
-            None => Icon::WifiNone,
-        }
+    // Off, or on but joined to no network: the same slashed icon.
+    let wifi_icon = match net.wifi_strength() {
+        Some(s) if net.wifi_enabled => wifi_glyph(s),
+        _ => Icon::WifiOff,
     };
     let bt_icon = if !panel.bt.powered {
         Icon::BluetoothOff
@@ -1562,7 +1655,9 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
 /// 36 px per icon. The Brasa menu and About hang from the left; the clock's
 /// menu from the right edge.
 fn placed_menu<'a>(panel: &'a Panel, status: &[(Dropdown, Icon)], which: Dropdown, strip: impl Into<Element<'a, Message>>, menu: Element<'a, Message>) -> Element<'a, Message> {
-    let _ = panel;
+    // It drops in from its icon (Kindling's menu motion).
+    let p = panel.menu_entrance.map_or(1.0, |e| e.progress());
+    let menu: Element<'a, Message> = kindling::transform::transform(menu).scale(0.96 + 0.04 * p).offset(0.0, -6.0 * (1.0 - p)).into();
     let placed = match which {
         Dropdown::System | Dropdown::About => iced::widget::container(menu).padding([space::XS, space::XS]).align_left(Length::Fill),
         Dropdown::Clock => iced::widget::container(menu)

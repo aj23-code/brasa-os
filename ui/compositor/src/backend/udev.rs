@@ -684,12 +684,12 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
     let blur = (!gpu.software && std::env::var_os("BRASA_NO_BLUR").is_none()).then_some(blur_cache);
-    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock };
+    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock, minimizing: minimized, closing };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     let clear = render::clear_color(theme);
     if gpu.full_redraw || std::mem::take(&mut surface.repaint_all) {
@@ -746,6 +746,10 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
         state.update_primary_outputs(&output, &states);
     }
     state.send_frames(&output);
+    // Windows in motion: draw again next frame.
+    if crate::anim::tick(state) {
+        state.queue_redraw(&output);
+    }
 }
 
 fn set_redraw(state: &mut Brasa, crtc: crtc::Handle, redraw: Redraw) {

@@ -43,9 +43,14 @@ pub struct App {
 impl AppIcon {
     /// The icon at `size`; a missing one is a plain tile with `fallback` on it.
     pub fn view<'a, M: 'a>(&self, mode: Mode, size: f32, fallback: Icon) -> Element<'a, M> {
+        self.view_faded(mode, size, fallback, 1.0)
+    }
+
+    /// The icon drawn partly see-through (0 hidden, 1 solid), for fading in.
+    pub fn view_faded<'a, M: 'a>(&self, mode: Mode, size: f32, fallback: Icon, opacity: f32) -> Element<'a, M> {
         match self {
-            AppIcon::Svg(handle) => svg(handle.clone()).width(size).height(size).into(),
-            AppIcon::Raster(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
+            AppIcon::Svg(handle) => svg(handle.clone()).width(size).height(size).opacity(opacity).into(),
+            AppIcon::Raster(path) => image(image::Handle::from_path(path)).width(size).height(size).opacity(opacity).into(),
             AppIcon::Missing => {
                 let p = mode.palette();
                 let (fill, fg) = (p.control_hover, p.text.primary);

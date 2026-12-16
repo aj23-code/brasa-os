@@ -35,6 +35,25 @@ pub mod duration {
     pub const REDUCED: Duration = Duration::from_millis(140);
 }
 
+/// Slow motion, for looking at it (and catching it in screenshots): every
+/// motion takes this many times longer. `BRASA_MOTION_SCALE=10`, or
+/// `brasa.motion=10` on the kernel command line (the test VM).
+pub fn slow() -> f32 {
+    static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SLOW.get_or_init(|| {
+        let from_env = std::env::var("BRASA_MOTION_SCALE").ok();
+        let from_cmdline = std::fs::read_to_string("/proc/cmdline")
+            .ok()
+            .and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("brasa.motion=").map(str::to_string)));
+        from_env.or(from_cmdline).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v >= 1.0).unwrap_or(1.0)
+    })
+}
+
+/// Time since `started` as motion sees it (slowed down if asked).
+pub fn since(started: std::time::Instant) -> Duration {
+    started.elapsed().div_f32(slow())
+}
+
 /// The exit duration for an entrance: about 70% of it.
 pub fn exit(enter: Duration) -> Duration {
     enter * 7 / 10

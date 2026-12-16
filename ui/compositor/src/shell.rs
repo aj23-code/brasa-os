@@ -55,6 +55,8 @@ pub struct WindowData {
     /// Minimised, and where it was when it was.
     pub minimized: bool,
     pub minimized_at: Option<Point<i32, Logical>>,
+    /// Motion under way (opening, minimising, resizing; `anim.rs`).
+    pub anim: Option<crate::anim::WindowAnim>,
     /// The window's shadow, kept so the damage tracker sees the same element.
     pub shadow: Option<(crate::render::ShadowKey, smithay::backend::renderer::gles::element::PixelShaderElement)>,
 }
@@ -146,6 +148,7 @@ pub fn toplevel_destroyed(state: &mut Brasa, surface: &ToplevelSurface) {
     state.minimized.retain(|w| w.toplevel().map(|t| t != surface).unwrap_or(true));
     let window = state.space.elements().find(|w| w.toplevel() == Some(surface)).cloned();
     if let Some(window) = window {
+        start_closing(state, &window);
         state.space.unmap_elem(&window);
     }
     let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
@@ -153,6 +156,53 @@ pub fn toplevel_destroyed(state: &mut Brasa, surface: &ToplevelSurface) {
         focus_top_window(state);
     }
     state.queue_redraw_all();
+}
+
+/// Take a picture of a window that is closing, to fade out (not in kiosk
+/// mode, nor full screen: games and the installer just go).
+fn start_closing(state: &mut Brasa, window: &Window) {
+    if state.config.mode == ShellMode::Kiosk || is_fullscreen(window) {
+        return;
+    }
+    let Some(loc) = state.space.element_location(window) else { return };
+    let frame = crate::render::frame_rect(window, loc);
+    let scale = output_for_window(state, window).map(|o| o.current_scale().integer_scale()).unwrap_or(1);
+    let Brasa { backend, theme, closing, .. } = state;
+    let Some(renderer) = backend.renderer() else { return };
+    if let Some(texture) = crate::render::snapshot(renderer, theme, window, frame, scale) {
+        closing.push(crate::anim::Closing { texture, frame: frame.to_f64(), scale, started: std::time::Instant::now(), id: smithay::backend::renderer::element::Id::new() });
+    }
+}
+
+/// Start a window's motion and keep the screens drawing until it ends.
+fn animate(state: &mut Brasa, window: &Window, kind: crate::anim::Kind) {
+    if state.config.mode == ShellMode::Kiosk {
+        return;
+    }
+    WindowData::with(window, |d| d.anim = Some(crate::anim::WindowAnim::new(kind)));
+    state.queue_redraw_all();
+}
+
+/// Where a window minimises to: a square the size of a dock icon in the
+/// middle of the dock (the compositor doesn't know where each icon is), or
+/// the bottom middle of the screen when there is no dock.
+fn dock_target(state: &Brasa, window: &Window) -> Rectangle<f64, Logical> {
+    const ICON: f64 = 48.0;
+    let output = output_for_window(state, window);
+    let dock = output.as_ref().and_then(|o| {
+        let map = smithay::desktop::layer_map_for_output(o);
+        let out_loc = state.space.output_geometry(o).map(|g| g.loc).unwrap_or_default();
+        let found = map.layers().find(|l| l.namespace().contains("dock")).and_then(|l| map.layer_geometry(l)).map(|g| (g, out_loc));
+        found
+    });
+    let (centre_x, centre_y) = match dock {
+        Some((g, out)) => ((out.x + g.loc.x) as f64 + g.size.w as f64 / 2.0, (out.y + g.loc.y) as f64 + g.size.h as f64 / 2.0),
+        None => {
+            let geo = output.and_then(|o| state.space.output_geometry(&o)).unwrap_or_default();
+            (geo.loc.x as f64 + geo.size.w as f64 / 2.0, (geo.loc.y + geo.size.h) as f64 - ICON)
+        }
+    };
+    Rectangle::new((centre_x - ICON / 2.0, centre_y - ICON / 2.0).into(), (ICON, ICON).into())
 }
 
 pub fn decoration_changed(_state: &mut Brasa, toplevel: &ToplevelSurface) {
@@ -196,6 +246,9 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
                 d.title_dirty = true;
             });
             place_window(state, &window);
+            if !is_fullscreen(&window) {
+                animate(state, &window, crate::anim::Kind::Open);
+            }
             focus_window(state, &window, SERIAL_COUNTER.next_serial());
         }
         return;
@@ -414,6 +467,10 @@ pub fn set_maximized(state: &mut Brasa, window: &Window, maximize: bool) {
         window.toplevel().unwrap().send_configure();
         return;
     }
+    if let Some(loc) = state.space.element_location(window) {
+        let from = crate::render::frame_rect(window, loc).to_f64();
+        animate(state, window, crate::anim::Kind::Resize { from });
+    }
     if maximize {
         let current = state.space.element_geometry(window);
         WindowData::with(window, |d| {
@@ -574,6 +631,8 @@ pub fn minimize(state: &mut Brasa, window: &Window) {
         return;
     }
     let at = state.space.element_location(window);
+    let to = dock_target(state, window);
+    animate(state, window, crate::anim::Kind::Minimize { to });
     WindowData::with(window, |d| {
         d.minimized = true;
         d.minimized_at = at;
@@ -599,7 +658,9 @@ pub fn restore_minimized(state: &mut Brasa, window: &Window) {
         let area = state.active_output().map(|o| usable_area(state, &o)).unwrap_or_default();
         Point::from((area.loc.x + 40, area.loc.y + 40 + top_decoration_height(window)))
     });
+    let from = dock_target(state, window);
     state.space.map_element(window.clone(), loc, true);
+    animate(state, window, crate::anim::Kind::Restore { from });
     focus_window(state, window, SERIAL_COUNTER.next_serial());
 }
 

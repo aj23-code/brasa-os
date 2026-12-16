@@ -69,7 +69,7 @@ fn render_frame(state: &mut Brasa) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, .. } = state;
     let Backend::Winit(w) = backend else { return };
     let age = w.backend.buffer_age().unwrap_or(0);
     let clear = render::clear_color(theme);
@@ -93,6 +93,8 @@ fn render_frame(state: &mut Brasa) {
             show_cursor: true,
             blur: Some(blur_cache),
             lock,
+            minimizing: minimized,
+            closing,
         };
         let elements = render::output_elements(renderer, &mut scene, &output);
         w.damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).map(|r| (r.damage.cloned(), r.states))
@@ -107,4 +109,7 @@ fn render_frame(state: &mut Brasa) {
         Err(err) => warn!("could not draw: {err:?}"),
     }
     state.send_frames(&output);
+    if crate::anim::tick(state) {
+        state.queue_redraw(&output);
+    }
 }

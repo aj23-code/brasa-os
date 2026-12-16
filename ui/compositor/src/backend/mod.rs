@@ -40,6 +40,15 @@ impl Backend {
 
     pub fn early_import(&mut self, _surface: &WlSurface) {}
 
+    /// The renderer, for drawing outside a frame (a closing window's picture).
+    pub fn renderer(&mut self) -> Option<&mut smithay::backend::renderer::gles::GlesRenderer> {
+        match self {
+            Backend::Winit(w) => Some(w.backend.renderer()),
+            Backend::Udev(u) => u.renderer(),
+            Backend::Uninit => None,
+        }
+    }
+
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {
             Backend::Winit(w) => w.backend.renderer().import_dmabuf(dmabuf, None).is_ok(),

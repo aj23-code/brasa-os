@@ -13,14 +13,16 @@ use smithay::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                texture::TextureRenderElement,
+                utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
                 AsRenderElements, Element, Id, Kind, RenderElement, UnderlyingStorage,
             },
             gles::{
                 element::PixelShaderElement, ffi, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram,
-                Uniform, UniformName, UniformType,
+                GlesTexture, Uniform, UniformName, UniformType,
             },
-            utils::CommitCounter,
-            Frame,
+            utils::{draw_render_elements, CommitCounter},
+            Bind, Frame, Offscreen, Renderer,
         },
     },
     desktop::{layer_map_for_output, LayerSurface, PopupManager, Space, Window},
@@ -40,10 +42,23 @@ use crate::{
     theme::{premul, Theme, SHADOW_OFFSET_Y, SHADOW_RADIUS, TITLEBAR_HEIGHT},
 };
 
+// A window's own pieces: its surfaces (corners rounded off) and popups, and
+// the title bar.
+render_elements! {
+    pub WindowElement<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Clipped=ClippedSurface,
+    Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+}
+
 render_elements! {
     pub OutputElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
-    Clipped=ClippedSurface,
+    Window=WindowElement,
+    // A window in motion: scaled about its frame's corner, then moved.
+    Moved=RelocateRenderElement<RescaleRenderElement<WindowElement>>,
+    // A closed window's last picture, fading.
+    Texture=TextureRenderElement<GlesTexture>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Shader=PixelShaderElement,
     Solid=SolidColorRenderElement,
@@ -426,6 +441,154 @@ pub struct Scene<'a> {
     pub blur: Option<&'a mut HashMap<String, crate::blur::OutputBlur>>,
     /// The session lock: while locked, only lock surfaces are drawn.
     pub lock: &'a crate::lock::LockState,
+    /// Windows shrinking into the dock (out of the space already), and closed
+    /// windows fading out.
+    pub minimizing: &'a [Window],
+    pub closing: &'a [crate::anim::Closing],
+}
+
+/// Maps a window's clip rectangle the way its motion maps it: scaled about
+/// `origin`, then moved by `offset` (physical px).
+#[derive(Clone, Copy)]
+struct Motion {
+    origin: Point<f64, Physical>,
+    scale: Scale<f64>,
+    offset: Point<f64, Physical>,
+}
+
+impl Motion {
+    fn rect(&self, r: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
+        let x = self.origin.x + (r.loc.x as f64 - self.origin.x) * self.scale.x + self.offset.x;
+        let y = self.origin.y + (r.loc.y as f64 - self.origin.y) * self.scale.y + self.offset.y;
+        Rectangle::new((x.round() as i32, y.round() as i32).into(), ((r.size.w as f64 * self.scale.x).round() as i32, (r.size.h as f64 * self.scale.y).round() as i32).into())
+    }
+}
+
+/// A window's frame (title bar included) in the global layout, at `loc`.
+pub fn frame_rect(window: &Window, loc: Point<i32, Logical>) -> Rectangle<i32, Logical> {
+    let size = window.geometry().size;
+    let top = if shell::has_titlebar(window) { TITLEBAR_HEIGHT } else { 0 };
+    Rectangle::new((loc.x, loc.y - top).into(), (size.w, size.h + top).into())
+}
+
+/// A window's pieces, with its top left (below the title bar) at `rel_loc` on
+/// whatever is being drawn into (an output, or a picture of the window).
+#[allow(clippy::too_many_arguments)]
+fn window_parts(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<Shaders>,
+    theme: &Theme,
+    window: &Window,
+    rel_loc: Point<i32, Logical>,
+    scale: Scale<f64>,
+    target_size: Size<i32, Physical>,
+    alpha: f32,
+    motion: Option<Motion>,
+) -> Vec<WindowElement> {
+    let mut parts = Vec::new();
+    let geo = window.geometry();
+    let render_loc = (rel_loc - geo.loc).to_physical_precise_round(scale);
+    let window_rect = Rectangle::new(rel_loc, geo.size);
+    let fullscreen = shell::is_fullscreen(window);
+    let maximized = WindowData::with(window, |d| d.maximized);
+    let titlebar = shell::has_titlebar(window);
+    let plain_shape = window.bbox().size == geo.size;
+    let shaped = !fullscreen && (titlebar || plain_shape);
+    let radius = if shaped && !maximized { theme.corner_radius } else { 0.0 };
+
+    // Popups first (they sit above the window), then the window itself.
+    if let Some(toplevel) = window.toplevel() {
+        let surface = toplevel.wl_surface();
+        for (popup, offset) in PopupManager::popups_for_surface(surface) {
+            let off = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(scale);
+            parts.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, popup.wl_surface(), render_loc + off, scale, alpha, Kind::Unspecified)
+                    .into_iter()
+                    .map(WindowElement::Surface),
+            );
+        }
+        let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(renderer, surface, render_loc, scale, alpha, Kind::Unspecified);
+        let phys_rect = window_rect.to_physical_precise_round(scale);
+        let mut r = radius * scale.x as f32;
+        let rect = match motion {
+            Some(m) => {
+                r *= m.scale.x.min(m.scale.y) as f32;
+                m.rect(phys_rect)
+            }
+            None => phys_rect,
+        };
+        let radii = if titlebar { [0.0, 0.0, r, r] } else { [r; 4] };
+        for e in surface_elements {
+            match (shaders, r > 0.0) {
+                (Some(s), true) => parts.push(WindowElement::Clipped(ClippedSurface { inner: e, program: s.clip.clone(), rect, radii, output_size: target_size })),
+                _ => parts.push(WindowElement::Surface(e)),
+            }
+        }
+    }
+
+    // Title bar.
+    if titlebar {
+        if let Some(bar) = WindowData::with(window, |d| d.titlebar.as_ref().map(|t| t.buffer.clone())) {
+            let bar_loc = Point::<i32, Logical>::from((window_rect.loc.x, window_rect.loc.y - TITLEBAR_HEIGHT));
+            if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, bar_loc.to_f64().to_physical(scale), &bar, Some(alpha), None, None, Kind::Unspecified) {
+                parts.push(WindowElement::Memory(e));
+            }
+        }
+    }
+    parts
+}
+
+/// A window drawn in motion: its pieces fitted into `target` (where its frame
+/// `frame` goes this frame), at `alpha`. Both are global logical rectangles.
+#[allow(clippy::too_many_arguments)]
+fn moved_window(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<Shaders>,
+    theme: &Theme,
+    window: &Window,
+    loc: Point<i32, Logical>,
+    output_loc: Point<i32, Logical>,
+    scale: Scale<f64>,
+    output_size: Size<i32, Physical>,
+    frame: Rectangle<f64, Logical>,
+    target: Rectangle<f64, Logical>,
+    alpha: f32,
+) -> Vec<OutputElement> {
+    let s = Scale { x: target.size.w / frame.size.w.max(1.0), y: target.size.h / frame.size.h.max(1.0) };
+    let origin = (frame.loc - output_loc.to_f64()).to_physical(scale);
+    let offset = (target.loc - frame.loc).to_physical(scale);
+    let motion = Motion { origin, scale: s, offset: Point::from((offset.x, offset.y)) };
+    window_parts(renderer, shaders, theme, window, loc - output_loc, scale, output_size, alpha, Some(motion))
+        .into_iter()
+        .map(|p| {
+            let rescaled = RescaleRenderElement::from_element(p, origin.to_i32_round(), s);
+            OutputElement::Moved(RelocateRenderElement::from_element(rescaled, offset.to_i32_round(), Relocate::Relative))
+        })
+        .collect()
+}
+
+/// A picture of a window as it is now (title bar and all, no shadow), for
+/// fading it out once the app has closed it. `frame` is its frame's place.
+pub fn snapshot(renderer: &mut GlesRenderer, theme: &Theme, window: &Window, frame: Rectangle<i32, Logical>, scale: i32) -> Option<GlesTexture> {
+    let shaders = Shaders::get(renderer);
+    let scale_f = Scale::from(scale as f64);
+    let size = frame.size.to_physical(scale);
+    if size.w <= 0 || size.h <= 0 {
+        return None;
+    }
+    let top = frame.size.h - window.geometry().size.h;
+    let parts = window_parts(renderer, &shaders, theme, window, Point::from((0, top)), scale_f, size, 1.0, None);
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size.to_logical(1).to_buffer(1, Transform::Normal)).ok()?;
+    {
+        let mut target = renderer.bind(&mut texture).ok()?;
+        let full = Rectangle::from_size(size);
+        let mut frame = renderer.render(&mut target, size, Transform::Normal).ok()?;
+        frame.clear([0.0, 0.0, 0.0, 0.0].into(), &[full]).ok()?;
+        draw_render_elements(&mut frame, scale_f, &parts, &[full]).ok()?;
+        let _ = frame.finish().ok()?;
+    }
+    Some(texture)
 }
 
 pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, output: &Output) -> Vec<OutputElement> {
@@ -509,60 +672,59 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
     let windows: Vec<&Window> = scene.space.elements_for_output(output).collect();
     let fullscreen_on_top = windows.last().map(|w| shell::is_fullscreen(w)).unwrap_or(false);
     let focused_window = windows.last().cloned();
+    // Closed windows fading out, then windows shrinking into the dock, on top.
+    for c in scene.closing {
+        let loc = (c.frame.loc - output_geo.loc.to_f64()).to_physical(scale);
+        let size = Size::<i32, Logical>::from((c.frame.size.w.round() as i32, c.frame.size.h.round() as i32));
+        elements.push(OutputElement::Texture(TextureRenderElement::from_static_texture(
+            c.id.clone(),
+            renderer.context_id(),
+            loc,
+            c.texture.clone(),
+            c.scale,
+            Transform::Normal,
+            Some(c.alpha()),
+            None,
+            Some(size),
+            None,
+            Kind::Unspecified,
+        )));
+    }
+    for window in scene.minimizing {
+        let Some(loc) = WindowData::with(window, |d| d.minimized_at) else { continue };
+        let Some(anim) = WindowData::with(window, |d| d.anim.filter(|a| !a.done())) else { continue };
+        let frame = frame_rect(window, loc).to_f64();
+        let (target, alpha) = anim.present(frame);
+        elements.extend(moved_window(renderer, &shaders, scene.theme, window, loc, output_geo.loc, scale, output_size, frame, target, alpha));
+    }
+
     for window in windows.iter().rev() {
         let Some(loc) = scene.space.element_location(window) else { continue };
         let geo = window.geometry();
-        let render_loc = (loc - geo.loc - output_geo.loc).to_physical_precise_round(scale);
         let window_rect = Rectangle::new(loc - output_geo.loc, geo.size);
         let fullscreen = shell::is_fullscreen(window);
-        let (ssd, maximized) = WindowData::with(window, |d| (d.ssd, d.maximized));
+        let ssd = WindowData::with(window, |d| d.ssd);
         let titlebar = shell::has_titlebar(window);
-        // Shadow and rounding only where we know the window's real shape: our
-        // own title bars, or apps that draw no shadow margins of their own.
-        let bbox = window.bbox();
-        let plain_shape = bbox.size == geo.size;
+        let maximized = shell::is_maximized(window);
+        let plain_shape = window.bbox().size == geo.size;
         let shaped = !fullscreen && (titlebar || plain_shape);
         let radius = if shaped && !maximized { scene.theme.corner_radius } else { 0.0 };
 
-        // Popups first (they sit above the window), then the window itself.
-        if let Some(toplevel) = window.toplevel() {
-            let surface = toplevel.wl_surface();
-            for (popup, offset) in PopupManager::popups_for_surface(surface) {
-                let off = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(scale);
-                elements.extend(
-                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(renderer, popup.wl_surface(), render_loc + off, scale, 1.0, Kind::Unspecified)
-                        .into_iter()
-                        .map(OutputElement::Surface),
-                );
-            }
-            let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                render_elements_from_surface_tree(renderer, surface, render_loc, scale, 1.0, Kind::Unspecified);
-            let phys_rect = window_rect.to_physical_precise_round(scale);
-            let r = radius * scale.x as f32;
-            let radii = if titlebar { [0.0, 0.0, r, r] } else { [r; 4] };
-            for e in surface_elements {
-                match (&shaders, r > 0.0) {
-                    (Some(s), true) => elements.push(OutputElement::Clipped(ClippedSurface {
-                        inner: e,
-                        program: s.clip.clone(),
-                        rect: phys_rect,
-                        radii,
-                        output_size,
-                    })),
-                    _ => elements.push(OutputElement::Surface(e)),
-                }
-            }
+        // In motion (opening, restoring, resizing): fitted to where it is
+        // this frame, without its shadow.
+        let anim = if fullscreen { None } else { WindowData::with(window, |d| d.anim.filter(|a| !a.done())) };
+        if let Some(anim) = anim {
+            let frame = frame_rect(window, loc).to_f64();
+            let (target, alpha) = anim.present(frame);
+            elements.extend(moved_window(renderer, &shaders, scene.theme, window, loc, output_geo.loc, scale, output_size, frame, target, alpha));
+            continue;
         }
 
-        // Title bar.
-        if titlebar {
-            if let Some(bar) = WindowData::with(window, |d| d.titlebar.as_ref().map(|t| t.buffer.clone())) {
-                let bar_loc = Point::<i32, Logical>::from((window_rect.loc.x, window_rect.loc.y - TITLEBAR_HEIGHT));
-                if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, bar_loc.to_f64().to_physical(scale), &bar, None, None, None, Kind::Unspecified) {
-                    elements.push(OutputElement::Memory(e));
-                }
-            }
-        }
+        elements.extend(
+            window_parts(renderer, &shaders, scene.theme, window, loc - output_geo.loc, scale, output_size, 1.0, None)
+                .into_iter()
+                .map(OutputElement::Window),
+        );
 
         // Shadow.
         if shaped && ssd_or_plain(ssd, plain_shape) {
