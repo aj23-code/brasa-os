@@ -57,10 +57,14 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    switch with it, and the Brasa session is every machine's desktop, with its
    bar, dock and notifications as session defaults (they were set only in the
    test VM before) and Firefox. `hosts/desktop-brasa` folded into `hosts/desktop`.
-   Open because of it: Steam's Gamescope game-mode session is still configured
-   but the login screen only starts the Brasa session, so it can't be chosen
-   yet; no VRR or HDR on the desktop (games in Gamescope get them); the
-   wallpaper setter isn't needed (Brasa reads its own wallpapers).
+   Open because of it: no VRR or HDR on the desktop (games in Gamescope get
+   them); the wallpaper setter isn't needed (Brasa reads its own wallpapers).
+   Game mode waits for Brasa's own launcher: on Blaze it is a Gamescope session
+   running that launcher full screen (see below), not Steam's own game mode, so
+   the login screen gets a session choice only once the launcher exists (Blaze
+   only; Forge never shows one). Steam's Gamescope session left in
+   `modules/desktop/gaming.nix` from the Plasma days is unused (the login screen
+   can't start it); it goes, or is reworked to run the launcher, then.
 
 ## Compositor choice: Smithay
 
