@@ -2446,6 +2446,7 @@ dependencies = [
 name = "kindling-panel-test"
 version = "0.1.0"
 dependencies = [
+ "brasa-config",
  "brasa-services",
  "chrono",
  "futures",

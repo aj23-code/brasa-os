@@ -114,6 +114,17 @@ pub fn dock_item<'a, M: Clone + 'a>(
     on_enter: M,
     on_exit: M,
 ) -> Element<'a, M> {
+    let body = button(dock_item_body(mode, icon, running))
+        .padding(0)
+        .on_press(on_press)
+        .style(|_theme, _status| button::Style::default());
+    mouse_area(body).on_enter(on_enter).on_exit(on_exit).into()
+}
+
+/// A dock entry's look without its button, for a dock that handles presses
+/// itself (to tell a click from a drag): the icon in its fixed slot, and the
+/// running dot.
+pub fn dock_item_body<'a, M: 'a>(mode: Mode, icon: impl Into<Element<'a, M>>, running: bool) -> Element<'a, M> {
     let p = mode.palette();
     let dot_color = if running { p.text.primary } else { Color::TRANSPARENT };
     let dot = container(Space::new().width(4).height(4)).style(move |_theme| container::Style {
@@ -131,11 +142,7 @@ pub fn dock_item<'a, M: Clone + 'a>(
         .height(dock_icon::HOVER)
         .align_x(Alignment::Center)
         .align_y(Alignment::End);
-    let body = button(column![slot, dot].spacing(space::XS).align_x(Alignment::Center))
-        .padding(0)
-        .on_press(on_press)
-        .style(|_theme, _status| button::Style::default());
-    mouse_area(body).on_enter(on_enter).on_exit(on_exit).into()
+    column![slot, dot].spacing(space::XS).align_x(Alignment::Center).into()
 }
 
 /// A square tile button (44 px, the touch target). `accent` marks the primary one.

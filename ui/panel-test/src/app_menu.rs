@@ -5,10 +5,12 @@
 //! what is behind it), with the keyboard while it is open. Typing filters the
 //! grid by name, generic name, description and keywords; Enter opens the
 //! first app shown. An app opens with a click, and the menu closes; Escape or
-//! a click outside the grid closes it too. It runs as its own short-lived
-//! process: opening it again while it is open closes it.
+//! a click outside the grid closes it too. Right-click an app to add it to
+//! the dock or take it off (the settings file's `[dock] pinned`, which the
+//! dock watches). It runs as its own short-lived process: opening it again
+//! while it is open closes it.
 
-use iced::widget::{button, column, container, mouse_area, responsive, row, scrollable, text, Space};
+use iced::widget::{button, column, container, mouse_area, pin, responsive, row, scrollable, stack, text, Space};
 use iced::{border, Alignment, Background, Color, Element, Length, Task, Theme};
 use iced_layershell::application;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
@@ -33,6 +35,11 @@ struct Menu {
     /// Times left to give the search field the keyboard: the surface takes a
     /// moment to appear, and focus asked for before that is lost.
     focus_tries: u8,
+    /// The apps kept in the dock, by desktop-file id.
+    pinned: Vec<String>,
+    /// The app whose right-click menu is open, and where (the pointer).
+    context: Option<(usize, iced::Point)>,
+    pointer: iced::Point,
 }
 
 #[to_layer_message]
@@ -46,7 +53,15 @@ enum Message {
     Focus,
     /// A click inside the grid's area, kept from reaching the close behind it.
     Inside,
+    /// A click on the glass outside the grid: closes an app's menu, else this.
+    Outside,
+    Pointer(iced::Point),
+    Context(usize),
+    Pin(usize, bool),
 }
+
+/// Width of an app's right-click menu.
+const CONTEXT_WIDTH: f32 = 200.0;
 
 impl Menu {
     /// The apps the search shows, best matches first, as indexes into `apps`.
@@ -96,7 +111,7 @@ pub fn run(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershel
     application(
         move || {
             let look = kindling::appearance::Follow::new();
-            let menu = Menu { mode: look.current().mode, look, size_mode, apps: apps::all_apps(), query: String::new(), focus_tries: 5 };
+            let menu = Menu { mode: look.current().mode, look, size_mode, apps: apps::all_apps(), query: String::new(), focus_tries: 5, pinned: apps::pinned_ids(), context: None, pointer: iced::Point::ORIGIN };
             (menu, focus_search())
         },
         || "kindling-apps".to_string(),
@@ -111,7 +126,7 @@ pub fn run(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershel
     .subscription(|menu: &Menu| {
         use iced::keyboard::{key::Named, Event, Key};
         let escape = iced::event::listen_raw(|event, _status, _window| match event {
-            iced::Event::Keyboard(Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(Message::Close),
+            iced::Event::Keyboard(Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(Message::Outside),
             _ => None,
         });
         let look = iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Look);
@@ -166,7 +181,21 @@ fn update(menu: &mut Menu, message: Message) -> Task<Message> {
             menu.focus_tries = menu.focus_tries.saturating_sub(1);
             return focus_search();
         }
-        Message::Inside => {}
+        Message::Inside => menu.context = None,
+        Message::Outside => {
+            if menu.context.take().is_none() {
+                close();
+            }
+        }
+        Message::Pointer(at) => menu.pointer = at,
+        Message::Context(i) => menu.context = Some((i, menu.pointer)),
+        Message::Pin(i, keep) => {
+            menu.context = None;
+            if let Some(desktop) = menu.apps.get(i).and_then(|a| a.app.desktop.clone()) {
+                apps::set_pinned(&desktop, keep);
+                menu.pinned = apps::pinned_ids();
+            }
+        }
         _ => {}
     }
     Task::none()
@@ -186,7 +215,7 @@ fn tile<'a>(mode: Mode, index: usize, app: &'a Listed) -> Element<'a, Message> {
     ]
     .spacing(space::SM)
     .align_x(Alignment::Center);
-    button(content)
+    let tile = button(content)
         .width(TILE)
         .padding([space::MD, space::SM])
         .on_press(Message::Open(index))
@@ -197,8 +226,8 @@ fn tile<'a>(mode: Mode, index: usize, app: &'a Listed) -> Element<'a, Message> {
                 _ => None,
             };
             button::Style { background, text_color: p.text.primary, border: border::rounded(radius::LG), ..button::Style::default() }
-        })
-        .into()
+        });
+    mouse_area(tile).on_right_press(Message::Context(index)).into()
 }
 
 fn view(menu: &Menu) -> Element<'_, Message> {
@@ -238,13 +267,41 @@ fn view(menu: &Menu) -> Element<'_, Message> {
         .height(Length::Fill);
 
     // The glass fills the screen; clicks outside the grid close the menu.
-    mouse_area(
+    let glass = mouse_area(
         container(content)
             .center_x(Length::Fill)
             .height(Length::Fill)
             .padding([space::XXXL * 2.0, space::XXL])
             .style(kindling::glass_style(mode, Material::Regular, 0.0)),
     )
-    .on_press(Message::Close)
-    .into()
+    .on_press(Message::Outside)
+    .on_move(Message::Pointer);
+
+    let Some((i, at)) = menu.context else { return glass.into() };
+    let Some(app) = menu.apps.get(i) else { return glass.into() };
+    let kept = app.app.desktop.as_ref().is_some_and(|d| menu.pinned.contains(d));
+    let can_keep = app.app.desktop.is_some();
+    // At the pointer, kept on screen.
+    let context = responsive(move |size| {
+        let mut entries: Vec<Element<'_, Message>> = vec![k::menu_item(look, "Open", None, false, false, Message::Open(i)).into()];
+        if can_keep {
+            entries.push(if kept {
+                k::menu_item(look, "Remove from dock", None, false, false, Message::Pin(i, false)).into()
+            } else {
+                k::menu_item(look, "Add to dock", None, false, false, Message::Pin(i, true)).into()
+            });
+        }
+        let x = at.x.min(size.width - CONTEXT_WIDTH - space::SM).max(0.0);
+        let y = at.y.min(size.height - 120.0).max(0.0);
+        // Solid: the compositor blurs only once, under the whole app menu.
+        let p = look.theme.palette();
+        let solid = k::menu(look, entries).width(CONTEXT_WIDTH).style(move |_| iced::widget::container::Style {
+            background: Some(Background::Color(p.surface[3])),
+            border: border::rounded(radius::LG),
+            shadow: iced::Shadow { color: p.shadow, offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
+            ..iced::widget::container::Style::default()
+        });
+        pin(solid).x(x).y(y).into()
+    });
+    stack![glass, context].into()
 }

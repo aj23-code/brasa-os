@@ -30,6 +30,9 @@ pub enum AppIcon {
 
 #[derive(Clone, Debug)]
 pub struct App {
+    /// Its desktop-file id ("firefox.desktop"), when it has one: what the
+    /// settings file keeps in the dock.
+    pub desktop: Option<String>,
     pub exec: Vec<String>,
     pub icon: AppIcon,
     /// Names a window of this app may report as its app id: the desktop-file
@@ -165,7 +168,7 @@ fn app_from_desktop(id: &str) -> Option<App> {
     if let Some(program) = d.exec.first().and_then(|c| Path::new(c).file_name()).map(|n| n.to_string_lossy().to_string()) {
         ids.push(program);
     }
-    Some(App { exec: d.exec, icon: find_icon(&d.icon), ids })
+    Some(App { desktop: Some(id.to_string()), exec: d.exec, icon: find_icon(&d.icon), ids })
 }
 
 /// The dock entry for a window whose app isn't pinned: from its desktop file
@@ -173,7 +176,7 @@ fn app_from_desktop(id: &str) -> Option<App> {
 pub fn app_for_window(app_id: &str) -> App {
     app_from_desktop(&format!("{app_id}.desktop"))
         .or_else(|| app_from_desktop(&format!("{}.desktop", app_id.to_lowercase())))
-        .unwrap_or_else(|| App { exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
+        .unwrap_or_else(|| App { desktop: None, exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
 }
 
 /// The name to show for a window's app: its desktop file's Name, else the app
@@ -318,7 +321,7 @@ pub fn all_apps() -> Vec<Listed> {
             let search = format!("{} {}", d.name, d.about).to_lowercase();
             let mut ids = vec![id.trim_end_matches(".desktop").to_string()];
             ids.extend(d.wm_class);
-            list.push(Listed { name: d.name, app: App { exec: d.exec, icon: find_icon(&d.icon), ids }, search });
+            list.push(Listed { name: d.name, app: App { desktop: Some(id.clone()), exec: d.exec, icon: find_icon(&d.icon), ids }, search });
         }
     }
     list.sort_by_key(|l| l.name.to_lowercase());
@@ -330,9 +333,49 @@ pub fn menu_icon() -> AppIcon {
     find_icon("brasa-apps")
 }
 
-/// The dock's pinned apps: the first installed one of each group.
+/// The apps kept in the dock, in order: as saved in the settings file
+/// (`[dock] pinned`, skipping any no longer installed), else Brasa's own
+/// choice, the first installed one of each group.
 pub fn dock_apps() -> Vec<App> {
-    PINNED.iter().filter_map(|group| group.iter().find_map(|id| app_from_desktop(id))).collect()
+    match pinned_ids_saved() {
+        Some(ids) => ids.iter().filter_map(|id| app_from_desktop(id)).collect(),
+        None => PINNED.iter().filter_map(|group| group.iter().find_map(|id| app_from_desktop(id))).collect(),
+    }
+}
+
+fn pinned_ids_saved() -> Option<Vec<String>> {
+    config::load_from(&config::path()).0.dock.pinned
+}
+
+/// The desktop-file ids kept in the dock, in order.
+pub fn pinned_ids() -> Vec<String> {
+    dock_apps().into_iter().filter_map(|a| a.desktop).collect()
+}
+
+/// Keep these apps in the dock, in this order (written to the settings file,
+/// which the dock watches).
+pub fn save_pinned(ids: Vec<String>) {
+    let path = config::path();
+    let (mut settings, problem) = config::load_from(&path);
+    // A file that can't be read is left alone rather than overwritten.
+    if let Some(problem) = problem {
+        eprintln!("kindling: not saving the dock: {problem}");
+        return;
+    }
+    settings.dock.pinned = Some(ids);
+    if let Err(e) = config::save_to(&path, &settings) {
+        eprintln!("kindling: could not save the dock: {e}");
+    }
+}
+
+/// Add an app to the end of the dock, or take it off.
+pub fn set_pinned(desktop: &str, keep: bool) {
+    let mut ids = pinned_ids();
+    ids.retain(|id| id != desktop);
+    if keep {
+        ids.push(desktop.to_string());
+    }
+    save_pinned(ids);
 }
 
 /// Pinned apps, then one entry for each other app with a window open, and

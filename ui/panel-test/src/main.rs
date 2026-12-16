@@ -94,6 +94,14 @@ struct Panel {
     icons_due: Option<std::time::Instant>,
     /// The app-menu button's icon, at the start of the dock.
     menu_icon: apps::AppIcon,
+    /// The settings file, for the dock's apps when the app menu changes them.
+    dock_watch: config::Watch,
+    /// The dock item whose right-click menu is open.
+    context: Option<usize>,
+    /// A press on a dock item: a click, or a drag once the pointer moves.
+    drag: Option<Drag>,
+    /// The pointer across the dock's row of icons (desk px).
+    pointer_x: f32,
     apps: Vec<App>,
     running: Vec<bool>,
     /// The compositor's window list, when it has one (Brasa's does).
@@ -153,6 +161,15 @@ enum Message {
     Launch(usize),
     /// The dock's app-menu button.
     AppMenu,
+    /// Dock items: pressed, the press let go, the pointer over the row.
+    Press(usize),
+    Release,
+    Move(iced::Point),
+    /// A dock item's right-click menu, and its choice: keep or remove.
+    Context(usize),
+    CloseContext,
+    OpenFromMenu(usize),
+    Pin(usize, bool),
     Hover(usize),
     Unhover(usize),
     Open(Dropdown),
@@ -316,6 +333,10 @@ fn main() -> Result<(), iced_layershell::Error> {
                 pinned: dock_apps.clone(),
                 icons_due: None,
                 menu_icon: apps::menu_icon(),
+                dock_watch: config::Watch::new(config::path()),
+                context: None,
+                drag: None,
+                pointer_x: 0.0,
                 apps: dock_apps.clone(),
                 running,
                 toplevels,
@@ -451,6 +472,56 @@ fn dock_width(n: usize) -> f32 {
     n * kindling::dock_icon::HOVER + (n - 1.0) * space::XS + MENU_GAP + 2.0 * space::MD + 2.0 + 2.0 * space::XL
 }
 
+/// A press on a dock item.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    /// Where the item is now (it moves along while dragged).
+    index: usize,
+    start_x: f32,
+    moved: bool,
+}
+
+/// How far the pointer moves before a press becomes a drag (desk px).
+const DRAG_START: f32 = 6.0;
+/// Height of the dock surface, and while an item's menu is open (room for
+/// the menu above it; clicks on the clear part close it). The surface grows
+/// upwards, and until the pointer moves the panel still has its old place
+/// in the surface: tall enough that this old place (over the icons) falls
+/// on the clear part, not on the menu, which would look hovered.
+const DOCK_HEIGHT: f32 = 100.0;
+const DOCK_MENU_HEIGHT: f32 = 270.0;
+const DOCK_MENU_WIDTH: f32 = 200.0;
+
+/// Where app `i` starts along the dock's row (after the app-menu button).
+fn dock_slot_x(i: usize) -> f32 {
+    kindling::dock_icon::HOVER + space::XS + MENU_GAP + space::XS + i as f32 * (kindling::dock_icon::HOVER + space::XS)
+}
+
+/// The dock's apps again (kept ones, then others with windows), and its
+/// surface resized when their number changed or `resize` asks.
+fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
+    let (apps, running) = match &panel.toplevels {
+        Some(t) => apps::with_windows(&panel.pinned, &t.list()),
+        None => {
+            let running = apps::running(&panel.pinned);
+            (panel.pinned.clone(), running)
+        }
+    };
+    let changed = apps.len() != panel.apps.len();
+    panel.apps = apps;
+    panel.running = running;
+    if panel.context.is_some_and(|i| i >= panel.apps.len()) {
+        panel.context = None;
+    }
+    if changed || resize {
+        let scale = panel.size_mode.scale();
+        let w = (dock_width(panel.apps.len()) * scale).round() as u32;
+        let h = if panel.context.is_some() { DOCK_MENU_HEIGHT } else { DOCK_HEIGHT };
+        return Task::done(Message::SizeChange((w, (h * scale).round() as u32)));
+    }
+    Task::none()
+}
+
 /// Extra space between the app-menu button and the apps.
 const MENU_GAP: f32 = space::MD;
 /// `hovered` for the app-menu button.
@@ -478,6 +549,11 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 panel.icons_due = None;
                 panel.pinned = apps::dock_apps();
                 panel.menu_icon = apps::menu_icon();
+            }
+            // Apps kept or taken off from the app menu (or the dock itself).
+            if panel.part == Part::Dock && panel.dock_watch.changed() && panel.drag.is_none() {
+                panel.pinned = apps::dock_apps();
+                return refresh_dock(panel, false);
             }
         }
         Message::Tick => {
@@ -533,20 +609,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 }
             }
             if panel.part == Part::Dock {
-                match &panel.toplevels {
-                    Some(t) => {
-                        let (apps, running) = apps::with_windows(&panel.pinned, &t.list());
-                        let resize = apps.len() != panel.apps.len();
-                        panel.apps = apps;
-                        panel.running = running;
-                        if resize {
-                            let scale = panel.size_mode.scale();
-                            let w = (dock_width(panel.apps.len()) * scale).round() as u32;
-                            return Task::done(Message::SizeChange((w, (100.0 * scale).round() as u32)));
-                        }
-                    }
-                    None => panel.running = apps::running(&panel.apps),
-                }
+                return refresh_dock(panel, false);
             }
         }
         Message::Launch(i) => {
@@ -819,6 +882,61 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::Press(i) => {
+            panel.context = None;
+            panel.drag = Some(Drag { index: i, start_x: panel.pointer_x, moved: false });
+        }
+        Message::Move(at) => {
+            panel.pointer_x = at.x;
+            if let Some(drag) = &mut panel.drag {
+                // Only kept apps move; others with windows stay after them.
+                let kept = panel.pinned.len();
+                if drag.index < kept && (at.x - drag.start_x).abs() > DRAG_START {
+                    drag.moved = true;
+                    // It goes to the kept app's place the pointer is over.
+                    if let Some(to) = panel.hovered.filter(|&h| h < kept && h != drag.index) {
+                        let app = panel.pinned.remove(drag.index);
+                        panel.pinned.insert(to, app);
+                        drag.index = to;
+                        return refresh_dock(panel, false);
+                    }
+                }
+            }
+        }
+        Message::Release => {
+            if let Some(drag) = panel.drag.take() {
+                if drag.moved {
+                    apps::save_pinned(panel.pinned.iter().filter_map(|a| a.desktop.clone()).collect());
+                    // The dock's own save isn't news to it.
+                    panel.dock_watch.changed();
+                } else {
+                    return Task::done(Message::Launch(drag.index));
+                }
+            }
+        }
+        Message::Context(i) => {
+            panel.drag = None;
+            panel.context = if panel.context == Some(i) { None } else { Some(i) };
+            return refresh_dock(panel, true);
+        }
+        Message::OpenFromMenu(i) => {
+            panel.context = None;
+            return Task::batch([refresh_dock(panel, true), Task::done(Message::Launch(i))]);
+        }
+        Message::CloseContext => {
+            panel.context = None;
+            return refresh_dock(panel, true);
+        }
+        Message::Pin(i, keep) => {
+            panel.context = None;
+            panel.hovered = None;
+            if let Some(desktop) = panel.apps.get(i).and_then(|a| a.desktop.clone()) {
+                apps::set_pinned(&desktop, keep);
+                panel.dock_watch.changed();
+                panel.pinned = apps::dock_apps();
+            }
+            return refresh_dock(panel, true);
+        }
         Message::Hover(i) => panel.hovered = Some(i),
         Message::Unhover(i) => {
             if panel.hovered == Some(i) {
@@ -987,12 +1105,44 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     let items = panel.apps.iter().enumerate().fold(first, |r, (i, app)| {
         let size = if panel.hovered == Some(i) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
         let running = panel.running.get(i).copied().unwrap_or(false);
-        r.push(kindling::dock_item(mode, app.icon(mode, size), running, Message::Launch(i), Message::Hover(i), Message::Unhover(i)))
+        // Presses are handled here, not by a button, to tell a click (on
+        // release) from a drag; right-click opens the item's menu.
+        let item = iced::widget::mouse_area(kindling::dock_item_body(mode, app.icon(mode, size), running))
+            .on_press(Message::Press(i))
+            .on_release(Message::Release)
+            .on_right_press(Message::Context(i))
+            .on_enter(Message::Hover(i))
+            .on_exit(Message::Unhover(i));
+        r.push(item)
     });
+    // The row reports the pointer, for dragging; a release anywhere ends it.
+    let items = iced::widget::mouse_area(items).on_move(Message::Move).on_release(Message::Release);
+    let shelf = iced::widget::container(kindling::dock_shelf(mode, items)).center_x(Length::Fill).height(DOCK_HEIGHT).center_y(DOCK_HEIGHT);
 
-    iced::widget::container(kindling::dock_shelf(mode, items))
-        .center(Length::Fill)
-        .into()
+    let Some(i) = panel.context else { return shelf.into() };
+    let Some(app) = panel.apps.get(i) else { return shelf.into() };
+    // The item's menu, above it.
+    use kindling::components as k;
+    let look = Look::new(mode, panel.size_mode);
+    let kept = i < panel.pinned.len();
+    let mut entries = vec![k::menu_item(look, "Open", None, false, false, Message::OpenFromMenu(i)).into()];
+    if app.desktop.is_some() {
+        entries.push(if kept {
+            k::menu_item(look, "Remove from dock", None, false, false, Message::Pin(i, false)).into()
+        } else {
+            k::menu_item(look, "Keep in dock", None, false, false, Message::Pin(i, true)).into()
+        });
+    }
+    let width = dock_width(panel.apps.len());
+    let row_w = dock_slot_x(panel.apps.len()) - space::XS;
+    let center = (width - row_w) / 2.0 + dock_slot_x(i) + kindling::dock_icon::HOVER / 2.0;
+    let left = (center - DOCK_MENU_WIDTH / 2.0).clamp(0.0, (width - DOCK_MENU_WIDTH).max(0.0));
+    let menu = iced::widget::container(k::menu(look, entries).width(DOCK_MENU_WIDTH))
+        .padding(iced::Padding { left, ..iced::Padding::ZERO })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End);
+    iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf].into()
 }
 
 fn bar(panel: &Panel) -> Element<'_, Message> {

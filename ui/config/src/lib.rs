@@ -35,6 +35,9 @@
 //! [apps]
 //! terminal = "foot"             # what Super+Enter starts
 //!
+//! [dock]
+//! pinned = ["firefox.desktop", "com.system76.CosmicFiles.desktop"]   # in order; leave out for Brasa's
+//!
 //! [[display]]
 //! id = "Dell Inc. DELL U2720Q 4XKD123"   # make, model, serial (or the connector, "HDMI-A-1")
 //! enabled = true
@@ -63,6 +66,8 @@ pub struct Settings {
     pub input: Input,
     #[serde(skip_serializing_if = "is_default")]
     pub apps: Apps,
+    #[serde(skip_serializing_if = "is_default")]
+    pub dock: Dock,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<Display>,
 }
@@ -220,6 +225,16 @@ pub struct Apps {
     pub terminal: Option<String>,
 }
 
+/// The dock.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dock {
+    /// The apps kept in the dock, by desktop-file id, in order; unset:
+    /// Brasa's own choice (files, terminal, browser, store, settings).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Vec<String>>,
+}
+
 /// Seconds to a duration, 0 meaning never.
 pub fn after(secs: u64) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
@@ -335,6 +350,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dock_order_round_trips() {
+        let s = Settings::parse("[dock]\npinned = [\"b.desktop\", \"a.desktop\"]\n").unwrap();
+        assert_eq!(s.dock.pinned.as_deref(), Some(&["b.desktop".to_string(), "a.desktop".to_string()][..]));
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+        assert!(!Settings::default().to_toml().contains("[dock]"));
+    }
+
+    #[test]
     fn empty_file_is_all_defaults() {
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
         assert_eq!(Settings::default().idle.lock_after, 300);
@@ -348,6 +371,7 @@ mod tests {
             power: Power { power_button: PowerAction::Sleep, lid: PowerAction::Nothing },
             input: Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], touchpad_tap: false, ..Input::default() },
             apps: Apps { terminal: Some("foot".into()) },
+            dock: Dock { pinned: Some(vec!["firefox.desktop".into()]) },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };
         assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
