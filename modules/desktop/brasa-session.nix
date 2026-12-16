@@ -30,6 +30,18 @@ let
   # brasa-polkit-agent asks for a password when an app needs admin rights.
   startup = [ "systemctl --user start brasa-session.target" "brasa-lockd" "brasa-polkit-agent" ] ++ cfg.compositor.startup;
   startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") startup;
+  # Which screen to share, for xdg-desktop-portal-wlr: with one screen, that
+  # one (the app has already asked the person); with more, slurp dims every
+  # screen and the one clicked is shared (Escape shares nothing). The hovered
+  # screen is tinted in Kindling's ember accent fill, with no outline.
+  screenPicker = pkgs.writeShellScript "brasa-screen-picker" ''
+    screens=$(cat)
+    if [ "$(printf '%s\n' "$screens" | grep -c .)" -le 1 ]; then
+      printf '%s\n' "$screens"
+      exit 0
+    fi
+    exec ${pkgs.slurp}/bin/slurp -o -r -f 'Monitor: %o' -w 0 -b 00000066 -s E8590C59
+  '';
   session = pkgs.writeShellScriptBin "brasa-session" ''
     export XDG_SESSION_TYPE=wayland
     export XDG_CURRENT_DESKTOP=Brasa
@@ -97,6 +109,7 @@ in
       brasaPkgs.brasa-wallpapers
       session
       pkgs.xwayland-satellite # X11 apps (Steam, older programs)
+      pkgs.grim # screenshots from the command line (wlr-screencopy)
       # Brasa's core apps: COSMIC's (in Kindling's colours, written by
       # brasa-portal through brasa-cosmic-theme), and Mission Center to see
       # what is running. Pictures open in Brasa's own viewer (brasa-ui);
@@ -329,15 +342,26 @@ in
     };
 
     # Apps ask the desktop for settings, files and screen sharing through
-    # portals. Settings come from Brasa's own portal (Kindling); files and screen
-    # sharing from GTK's until Brasa has its own.
+    # portals. Settings come from Brasa's own portal (Kindling); files from
+    # GTK's until Brasa has its own. Screen sharing (video calls, OBS) and
+    # screenshots come from xdg-desktop-portal-wlr, which captures screens
+    # through the compositor's wlr-screencopy and streams them over PipeWire.
     xdg.portal = {
       enable = true;
       extraPortals = [ pkgs.xdg-desktop-portal-gtk brasaPkgs.brasa-ui ];
+      wlr = {
+        enable = true;
+        settings.screencast = {
+          chooser_type = "dmenu";
+          chooser_cmd = "${screenPicker}";
+        };
+      };
       config.common.default = [ "gtk" ];
       config.brasa = {
         default = [ "gtk" ];
         "org.freedesktop.impl.portal.Settings" = [ "brasa" ];
+        "org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ];
+        "org.freedesktop.impl.portal.Screenshot" = [ "wlr" ];
         # Sandboxed apps' saved passwords, from oo7's keyring.
         "org.freedesktop.impl.portal.Secret" = [ "oo7-portal" ];
       };

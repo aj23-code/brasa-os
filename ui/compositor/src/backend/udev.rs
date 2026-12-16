@@ -684,7 +684,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
@@ -712,6 +712,10 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
         info!(elements = elements.len(), outcome, "frame");
     }
     let render_states = result.as_ref().ok().map(|f| f.states.clone());
+    // Apps capturing this screen get the same scene.
+    if let Ok(frame) = &result {
+        crate::screencopy::after_render(screencopy, &mut gpu.renderer, &output, &elements, clear, !frame.is_empty, time);
+    }
     // A slow frame holds up input too (keys arrive late, and repeat).
     let took = started.elapsed();
     if took > Duration::from_millis(50) {

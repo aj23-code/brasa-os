@@ -69,7 +69,7 @@ fn render_frame(state: &mut Brasa) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, .. } = state;
     let Backend::Winit(w) = backend else { return };
     let age = w.backend.buffer_age().unwrap_or(0);
     let clear = render::clear_color(theme);
@@ -97,7 +97,12 @@ fn render_frame(state: &mut Brasa) {
             closing,
         };
         let elements = render::output_elements(renderer, &mut scene, &output);
-        w.damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).map(|r| (r.damage.cloned(), r.states))
+        let result = w.damage_tracker.render_output(renderer, &mut fb, age, &elements, clear).map(|r| (r.damage.cloned(), r.states));
+        drop(fb);
+        if let Ok((damage, _)) = &result {
+            crate::screencopy::after_render(screencopy, renderer, &output, &elements, clear, damage.is_some(), time);
+        }
+        result
     };
     match result {
         Ok((damage, states)) => {

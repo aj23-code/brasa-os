@@ -126,6 +126,8 @@ pub struct Brasa {
     pub power_keys: Option<std::process::Child>,
     /// Display settings for tools (wlr-output-management).
     pub output_management: crate::output_management::OutputManagementState,
+    /// Screen capture for screenshots and screen sharing (wlr-screencopy).
+    pub screencopy: crate::screencopy::ScreencopyState,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -194,6 +196,7 @@ impl Brasa {
         let idle_inhibit_state = smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
         let (settings, settings_watch) = crate::settings::load();
         let output_management = crate::output_management::OutputManagementState::new(&dh);
+        let screencopy = crate::screencopy::ScreencopyState::new(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         // The layouts chosen in Settings, else the session's.
@@ -254,6 +257,7 @@ impl Brasa {
             settings_watch,
             power_keys,
             output_management,
+            screencopy,
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),

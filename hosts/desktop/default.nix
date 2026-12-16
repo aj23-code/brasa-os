@@ -20,6 +20,12 @@
     pkgs.libnotify
     # Watches what the machine contacts (the privacy check, docs/privacy.md).
     pkgs.tcpdump
+    # Screen capture: grim takes screenshots through wlr-screencopy (from the
+    # session); brasa-share-test serves a getDisplayMedia page on
+    # http://localhost:8000 to try screen sharing in Firefox.
+    (pkgs.writeShellScriptBin "brasa-share-test" ''
+      exec ${pkgs.python3}/bin/python3 -m http.server 8000 --bind 127.0.0.1 --directory ${../../tools/screen-share-test}
+    '')
     (pkgs.linkFarm "gtk-test-apps" [
       { name = "bin/gtk3-widget-factory"; path = "${pkgs.gtk3.dev}/bin/gtk3-widget-factory"; }
       { name = "bin/gtk4-widget-factory"; path = "${pkgs.gtk4.dev}/bin/gtk4-widget-factory"; }

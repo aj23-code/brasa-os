@@ -20,6 +20,7 @@ mod grabs;
 mod idle;
 mod input;
 mod render;
+mod screencopy;
 mod settings;
 mod shell;
 mod state;

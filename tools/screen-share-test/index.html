@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Screen-sharing test for the Brasa VM: asks for a screen through
+     getDisplayMedia (Firefox -> xdg-desktop-portal -> xdg-desktop-portal-wlr ->
+     the compositor's wlr-screencopy -> PipeWire) and shows the stream.
+     Served from the VM itself: `brasa-share-test`, then open http://localhost:8000 -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Screen share test</title>
+<style>
+  body { font: 15px Inter, sans-serif; margin: 24px; background: #1b1b1d; color: #eee; }
+  button { font: inherit; padding: 8px 16px; border: 0; border-radius: 8px; background: #E8590C; color: #fff; }
+  video { display: block; margin-top: 16px; max-width: 90vw; max-height: 70vh; background: #000; }
+  #status { margin-left: 12px; }
+</style>
+</head>
+<body>
+<button id="go">Share a screen</button><span id="status">Not sharing</span>
+<video id="preview" autoplay muted playsinline></video>
+<script>
+const status = document.getElementById('status');
+document.getElementById('go').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const video = document.getElementById('preview');
+    video.srcObject = stream;
+    const s = stream.getVideoTracks()[0].getSettings();
+    status.textContent = `Sharing: ${s.width}x${s.height}`;
+    video.onresize = () => status.textContent = `Sharing: ${video.videoWidth}x${video.videoHeight}`;
+  } catch (e) {
+    status.textContent = `Failed: ${e.name}: ${e.message}`;
+  }
+};
+</script>
+</body>
+</html>
