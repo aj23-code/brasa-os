@@ -2,9 +2,10 @@
 //! as layer-shell surfaces. It runs on any compositor with wlr-layer-shell,
 //! including KDE Plasma, so iced can be tried before Brasa's compositor exists.
 //!
-//! Usage: kindling-panel-test bar | dock | pill | notifications
+//! Usage: kindling-panel-test bar | dock | pill | notifications | apps
 //!        bar: the Blaze/Forge menu bar; pill: the Spark/couch status pill;
-//!        notifications: the notification server and its popups
+//!        notifications: the notification server and its popups;
+//!        apps: the app menu (opened from the dock's first button)
 //! Env:   KINDLING_FONT   path to a .ttf/.otf to use as the UI font (optional)
 //!        KINDLING_FONT_FAMILY  its family name (default "Inter")
 //!        KINDLING_DOCK_MARGIN  gap under the dock in px (default 12)
@@ -60,6 +61,7 @@ const PASSWORD_FIELD: &str = "wifi-password";
 /// Notifications listed in the menu.
 const NOTES_SHOWN: usize = 3;
 
+mod app_menu;
 mod apps;
 mod hardware;
 mod popups;
@@ -90,6 +92,8 @@ struct Panel {
     pinned: Vec<App>,
     /// When to look the dock's icons up again (after a look change).
     icons_due: Option<std::time::Instant>,
+    /// The app-menu button's icon, at the start of the dock.
+    menu_icon: apps::AppIcon,
     apps: Vec<App>,
     running: Vec<bool>,
     /// The compositor's window list, when it has one (Brasa's does).
@@ -147,6 +151,8 @@ enum Message {
     /// Check whether the look changed in Settings.
     Look,
     Launch(usize),
+    /// The dock's app-menu button.
+    AppMenu,
     Hover(usize),
     Unhover(usize),
     Open(Dropdown),
@@ -219,22 +225,26 @@ fn start_line(line: &str) -> std::io::Result<()> {
 }
 
 fn main() -> Result<(), iced_layershell::Error> {
+    let size_mode = match std::env::var("KINDLING_SIZE").as_deref() {
+        Ok("handheld") => SizeMode::Handheld,
+        Ok("couch") => SizeMode::Couch,
+        _ => SizeMode::Desk,
+    };
+    // The app menu is its own short-lived program (app_menu.rs).
+    if std::env::args().nth(1).as_deref() == Some("apps") {
+        return app_menu::run(base_settings(), size_mode);
+    }
     let part = match std::env::args().nth(1).as_deref() {
         Some("bar") => Part::Bar,
         Some("pill") => Part::Pill,
         Some("dock") => Part::Dock,
         Some("notifications") => Part::Notifications,
         _ => {
-            eprintln!("usage: kindling-panel-test bar | dock | pill | notifications");
+            eprintln!("usage: kindling-panel-test bar | dock | pill | notifications | apps");
             std::process::exit(2);
         }
     };
 
-    let size_mode = match std::env::var("KINDLING_SIZE").as_deref() {
-        Ok("handheld") => SizeMode::Handheld,
-        Ok("couch") => SizeMode::Couch,
-        _ => SizeMode::Desk,
-    };
     let scale = size_mode.scale();
     // Surface sizes are in compositor px, so they grow with the size mode.
     let px = |v: f32| (v * scale).round() as u32;
@@ -290,21 +300,7 @@ fn main() -> Result<(), iced_layershell::Error> {
         },
     };
 
-    let mut settings = Settings {
-        layer_settings,
-        antialiasing: true,
-        default_text_size: type_scale::BODY.size.into(),
-        ..Settings::default()
-    };
-    for var in ["KINDLING_FONT", "KINDLING_DISPLAY_FONT"] {
-        if let Ok(path) = std::env::var(var) {
-            match std::fs::read(&path) {
-                Ok(bytes) => settings.fonts.push(bytes.into()),
-                Err(e) => eprintln!("kindling: could not read font {path}: {e}"),
-            }
-        }
-    }
-    settings.default_font = Font::with_name(UI_FAMILY);
+    let settings = Settings { layer_settings, ..base_settings() };
 
     application(
         move || {
@@ -319,6 +315,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 now: Local::now(),
                 pinned: dock_apps.clone(),
                 icons_due: None,
+                menu_icon: apps::menu_icon(),
                 apps: dock_apps.clone(),
                 running,
                 toplevels,
@@ -394,6 +391,25 @@ fn main() -> Result<(), iced_layershell::Error> {
     .run()
 }
 
+/// Settings every part shares: fonts and text size.
+fn base_settings() -> Settings {
+    let mut settings = Settings {
+        antialiasing: true,
+        default_text_size: type_scale::BODY.size.into(),
+        ..Settings::default()
+    };
+    for var in ["KINDLING_FONT", "KINDLING_DISPLAY_FONT"] {
+        if let Ok(path) = std::env::var(var) {
+            match std::fs::read(&path) {
+                Ok(bytes) => settings.fonts.push(bytes.into()),
+                Err(e) => eprintln!("kindling: could not read font {path}: {e}"),
+            }
+        }
+    }
+    settings.default_font = Font::with_name(UI_FAMILY);
+    settings
+}
+
 /// Live system state for the bar's menus.
 fn service_updates() -> impl futures::Stream<Item = Message> {
     use futures::StreamExt;
@@ -428,11 +444,17 @@ where
     Task::perform(f, |_| Message::Done)
 }
 
-/// Width of the dock surface for a number of apps (desk px).
+/// Width of the dock surface for a number of apps (desk px), with the
+/// app-menu button and its gap before them.
 fn dock_width(n: usize) -> f32 {
-    let n = n.max(1) as f32;
-    n * kindling::dock_icon::HOVER + (n - 1.0) * space::XS + 2.0 * space::MD + 2.0 + 2.0 * space::XL
+    let n = n.max(1) as f32 + 1.0;
+    n * kindling::dock_icon::HOVER + (n - 1.0) * space::XS + MENU_GAP + 2.0 * space::MD + 2.0 + 2.0 * space::XL
 }
+
+/// Extra space between the app-menu button and the apps.
+const MENU_GAP: f32 = space::MD;
+/// `hovered` for the app-menu button.
+const MENU_BUTTON: usize = usize::MAX;
 
 /// Layer-shell namespace: `kindling-*` asks Brasa's compositor for the glass blur.
 fn namespace() -> String {
@@ -455,6 +477,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             if panel.icons_due.is_some_and(|due| std::time::Instant::now() >= due) {
                 panel.icons_due = None;
                 panel.pinned = apps::dock_apps();
+                panel.menu_icon = apps::menu_icon();
             }
         }
         Message::Tick => {
@@ -788,6 +811,14 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 return act(services::media::send(p.bus.clone(), command));
             }
         }
+        Message::AppMenu => {
+            // The menu is this program again; run a second time, it closes.
+            if let Ok(me) = std::env::current_exe() {
+                if let Err(e) = apps::start(&me.to_string_lossy(), &["apps"]) {
+                    eprintln!("kindling: could not open the app menu: {e}");
+                }
+            }
+        }
         Message::Hover(i) => panel.hovered = Some(i),
         Message::Unhover(i) => {
             if panel.hovered == Some(i) {
@@ -942,7 +973,18 @@ fn pill(panel: &Panel) -> Element<'_, Message> {
 
 fn dock(panel: &Panel) -> Element<'_, Message> {
     let mode = panel.mode;
-    let items = panel.apps.iter().enumerate().fold(row![].spacing(space::XS).align_y(Alignment::End), |r, (i, app)| {
+    // The app menu's button always comes first, apart from the apps.
+    let menu_size = if panel.hovered == Some(MENU_BUTTON) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
+    let menu = kindling::dock_item(
+        mode,
+        panel.menu_icon.view(mode, menu_size, Icon::Apps),
+        false,
+        Message::AppMenu,
+        Message::Hover(MENU_BUTTON),
+        Message::Unhover(MENU_BUTTON),
+    );
+    let first = row![menu, Space::new().width(MENU_GAP)].spacing(space::XS).align_y(Alignment::End);
+    let items = panel.apps.iter().enumerate().fold(first, |r, (i, app)| {
         let size = if panel.hovered == Some(i) { kindling::dock_icon::HOVER } else { kindling::dock_icon::REST };
         let running = panel.running.get(i).copied().unwrap_or(false);
         r.push(kindling::dock_item(mode, app.icon(mode, size), running, Message::Launch(i), Message::Hover(i), Message::Unhover(i)))
@@ -965,7 +1007,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     let demo = panel.demo.is_some();
 
     let left = row![
-        bar_item(look, kindling::mark(16.0), open == Some(Dropdown::System), Message::Open(Dropdown::System)),
+        bar_item(look, kindling::accent_mark(16.0), open == Some(Dropdown::System), Message::Open(Dropdown::System)),
         bar_app_name(panel.app_name.as_str()),
     ]
     .spacing(space::XS)

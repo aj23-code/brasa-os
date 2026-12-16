@@ -110,14 +110,8 @@ rustPlatform.buildRustPackage {
     MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/qoi;image/x-portable-anymap;
     EOF
     # The installer in app lists on the installer's own desktop.
-    cat > $out/share/applications/brasa-installer.desktop <<EOF
-    [Desktop Entry]
-    Type=Application
-    Name=Install Brasa
-    Exec=brasa-installer
-    Icon=brasa-installer
-    Categories=System;
-    EOF
+    # No app entry for the installer: the installer ISO runs it on its own
+    # (cage), and installed systems have nothing to install.
     # Brasa's app icons (assets/icons/apps): its own apps, and the ones the
     # session gives to COSMIC's Files and Store (modules/desktop/brasa-session.nix).
     for icon in $src/assets/icons/apps/*.svg; do

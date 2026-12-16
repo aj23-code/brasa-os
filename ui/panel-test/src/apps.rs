@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::{container, image, svg};
-use iced::{border, Background, Element, Length};
+use iced::{border, Background, Element};
 use kindling::icons::Weight;
 use kindling::{icon, Icon, Mode};
 
@@ -47,9 +47,8 @@ impl AppIcon {
                 let p = mode.palette();
                 let (fill, fg) = (p.control_hover, p.text.primary);
                 container(icon(fallback, Weight::Fill, size * 0.55, fg))
-                    .width(size)
-                    .height(size)
-                    .center(Length::Fill)
+                    .center_x(size)
+                    .center_y(size)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(fill)),
                         border: border::rounded(size * 0.24),
@@ -98,14 +97,29 @@ struct Desktop {
     exec: Vec<String>,
     icon: String,
     wm_class: Option<String>,
+    /// Hidden from app lists (NoDisplay, Hidden, or not an application).
+    hidden: bool,
+    /// OnlyShowIn and NotShowIn: the desktops it is for, and not for.
+    only_in: Option<Vec<String>>,
+    not_in: Vec<String>,
+    /// GenericName, Comment and Keywords, for searching.
+    about: String,
 }
 
 fn read_desktop(id: &str) -> Option<Desktop> {
     let text = data_dirs()
         .iter()
         .find_map(|d| std::fs::read_to_string(d.join("applications").join(id)).ok())?;
+    parse_desktop(&text)
+}
+
+fn parse_desktop(text: &str) -> Option<Desktop> {
     let mut in_entry = false;
     let (mut exec, mut icon, mut wm_class, mut name) = (None, None, None, None);
+    let mut hidden = false;
+    let mut about = String::new();
+    let (mut only_in, mut not_in) = (None, Vec::new());
+    let list = |v: &str| v.split(';').filter(|d| !d.is_empty()).map(str::to_string).collect::<Vec<_>>();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -128,9 +142,20 @@ fn read_desktop(id: &str) -> Option<Desktop> {
             icon.get_or_insert_with(|| v.to_string());
         } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
             wm_class.get_or_insert_with(|| v.to_string());
+        } else if line == "NoDisplay=true" || line == "Hidden=true" {
+            hidden = true;
+        } else if let Some(v) = line.strip_prefix("OnlyShowIn=") {
+            only_in = Some(list(v));
+        } else if let Some(v) = line.strip_prefix("NotShowIn=") {
+            not_in = list(v);
+        } else if line.starts_with("Type=") && line != "Type=Application" {
+            hidden = true;
+        } else if let Some(v) = ["GenericName=", "Comment=", "Keywords="].iter().find_map(|k| line.strip_prefix(k)) {
+            about.push(' ');
+            about.push_str(&v.replace(';', " "));
         }
     }
-    Some(Desktop { name: name.unwrap_or_default(), exec: exec?, icon: icon.unwrap_or_default(), wm_class })
+    Some(Desktop { name: name.unwrap_or_default(), exec: exec?, icon: icon.unwrap_or_default(), wm_class, hidden, only_in, not_in, about })
 }
 
 fn app_from_desktop(id: &str) -> Option<App> {
@@ -229,6 +254,82 @@ fn classify(path: PathBuf) -> AppIcon {
     }
 }
 
+impl Desktop {
+    /// Whether app lists on these desktops (XDG_CURRENT_DESKTOP) show it.
+    fn shown_on(&self, desktops: &[&str]) -> bool {
+        let on = |list: &[String]| list.iter().any(|d| desktops.iter().any(|c| c.eq_ignore_ascii_case(d)));
+        !self.hidden && self.only_in.as_deref().is_none_or(on) && !on(&self.not_in)
+    }
+}
+
+/// Apps the app menu leaves out although they ask to be listed: tools for
+/// settings Brasa already writes itself (Qt's look comes from Kindling).
+const NOT_LISTED: [&str; 2] = ["qt5ct.desktop", "qt6ct.desktop"];
+
+/// An app in the app menu.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub name: String,
+    pub app: App,
+    /// Name, generic name, comment and keywords, lower case, for searching.
+    search: String,
+}
+
+impl Listed {
+    /// Whether every word of a search is in this app's name or description.
+    pub fn matches(&self, query: &str) -> bool {
+        query.to_lowercase().split_whitespace().all(|w| self.search.contains(w))
+    }
+
+    /// Sorts name matches first: starting with the search, then containing it.
+    pub fn rank(&self, query: &str) -> u8 {
+        let (name, q) = (self.name.to_lowercase(), query.trim().to_lowercase());
+        if name.starts_with(&q) {
+            0
+        } else if name.contains(&q) {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// Every app installed for people to open, by name: each desktop file once
+/// (the first data directory with it wins, as for the dock), without the
+/// hidden ones.
+pub fn all_apps() -> Vec<Listed> {
+    let current = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Brasa".into());
+    let desktops: Vec<&str> = current.split(':').collect();
+    let mut seen: std::collections::HashSet<String> = NOT_LISTED.iter().map(|s| s.to_string()).collect();
+    let mut list = Vec::new();
+    for dir in data_dirs() {
+        let Ok(entries) = std::fs::read_dir(dir.join("applications")) else { continue };
+        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files {
+            let Some(id) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            if !id.ends_with(".desktop") || !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(d) = std::fs::read_to_string(&path).ok().and_then(|t| parse_desktop(&t)) else { continue };
+            if !d.shown_on(&desktops) || d.name.is_empty() || d.exec.is_empty() {
+                continue;
+            }
+            let search = format!("{} {}", d.name, d.about).to_lowercase();
+            let mut ids = vec![id.trim_end_matches(".desktop").to_string()];
+            ids.extend(d.wm_class);
+            list.push(Listed { name: d.name, app: App { exec: d.exec, icon: find_icon(&d.icon), ids }, search });
+        }
+    }
+    list.sort_by_key(|l| l.name.to_lowercase());
+    list
+}
+
+/// The icon of the dock's app-menu button (Brasa's own, in the accent colour).
+pub fn menu_icon() -> AppIcon {
+    find_icon("brasa-apps")
+}
+
 /// The dock's pinned apps: the first installed one of each group.
 pub fn dock_apps() -> Vec<App> {
     PINNED.iter().filter_map(|group| group.iter().find_map(|id| app_from_desktop(id))).collect()
@@ -300,6 +401,27 @@ mod name_tests {
         assert_eq!(readable_id("kindling-gallery").as_deref(), Some("Kindling gallery"));
         assert_eq!(readable_id(""), None);
         assert_eq!(app_name("", "Some window"), "Some window");
+    }
+
+    #[test]
+    fn desktop_files_hide_and_search() {
+        let shown = parse_desktop("[Desktop Entry]\nType=Application\nName=Files\nExec=files %U\nKeywords=folder;explorer;\n").unwrap();
+        assert!(shown.shown_on(&["Brasa"]));
+        assert_eq!(shown.exec, ["files"]);
+        assert!(shown.about.contains("folder explorer"));
+        for hidden in ["NoDisplay=true", "Hidden=true", "OnlyShowIn=KDE;", "NotShowIn=Brasa;", "Type=Link"] {
+            let d = parse_desktop(&format!("[Desktop Entry]\nName=X\nExec=x\n{hidden}\n")).unwrap();
+            assert!(!d.shown_on(&["Brasa"]), "{hidden}");
+        }
+        let ours = parse_desktop("[Desktop Entry]\nName=Settings\nExec=s\nOnlyShowIn=Brasa;\n").unwrap();
+        assert!(ours.shown_on(&["Brasa"]));
+        let listed = Listed { name: "Files".into(), app: app_for_window("x"), search: "files folder explorer".into() };
+        assert!(listed.matches("Fold"));
+        assert!(listed.matches("files explorer"));
+        assert!(!listed.matches("music"));
+        assert_eq!(listed.rank("fi"), 0);
+        assert_eq!(listed.rank("les"), 1);
+        assert_eq!(listed.rank("folder"), 2);
     }
 
     #[test]

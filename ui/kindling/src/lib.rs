@@ -175,8 +175,16 @@ pub fn tile<'a, M: Clone + 'a>(
     })
 }
 
-/// The Brasa mark (the coal hexagon).
+static MARK: &str = include_str!("../../../assets/branding/brasa-mark.svg");
+
+/// The Brasa mark (the coal hexagon), in ember.
 pub fn mark<'a>(size: f32) -> Svg<'a> {
-    static MARK: &[u8] = include_bytes!("../../../assets/branding/brasa-mark.svg");
-    svg(svg::Handle::from_memory(MARK)).width(size).height(size)
+    svg(svg::Handle::from_memory(MARK.as_bytes())).width(size).height(size)
+}
+
+/// The Brasa mark in the accent colour this program draws in, as Brasa's app
+/// icons are (ember stays ember).
+pub fn accent_mark<'a>(size: f32) -> Svg<'a> {
+    let recoloured = app_themes::recolour_icon(MARK, tokens::accent());
+    svg(svg::Handle::from_memory(recoloured.into_bytes())).width(size).height(size)
 }

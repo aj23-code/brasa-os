@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="All apps">
+  <defs>
+    <linearGradient id="coal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A2E26"/>
+      <stop offset="1" stop-color="#16120F"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F59F00"/>
+      <stop offset="1" stop-color="#E8590C"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE6D2" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFE6D2" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#coal)"/>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <g fill="url(#ember)">
+    <rect x="33" y="33" width="16" height="16" rx="5"/>
+    <rect x="56" y="33" width="16" height="16" rx="5"/>
+    <rect x="79" y="33" width="16" height="16" rx="5"/>
+    <rect x="33" y="56" width="16" height="16" rx="5"/>
+    <rect x="56" y="56" width="16" height="16" rx="5"/>
+    <rect x="79" y="56" width="16" height="16" rx="5"/>
+    <rect x="33" y="79" width="16" height="16" rx="5"/>
+    <rect x="56" y="79" width="16" height="16" rx="5"/>
+    <rect x="79" y="79" width="16" height="16" rx="5"/>
+  </g>
+</svg>

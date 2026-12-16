@@ -9,6 +9,10 @@
   config = {
     nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
+    # No NixOS manual among the apps (nixos-help, its app entry): Brasa is
+    # the system people see. Man pages stay.
+    documentation.nixos.enable = false;
+
     # The release this machine was first installed with. Do not bump it casually.
     system.stateVersion = "26.05";
 
