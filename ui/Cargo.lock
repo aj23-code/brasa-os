@@ -508,6 +508,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "brasa-calculator"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "kindling",
+]
+
+[[package]]
 name = "brasa-compositor"
 version = "0.1.0"
 dependencies = [

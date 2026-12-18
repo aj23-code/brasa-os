@@ -1,0 +1,14 @@
+[package]
+name = "brasa-calculator"
+description = "Brasa's calculator (Kindling): everyday and scientific, with history"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "brasa-calculator"
+path = "src/main.rs"
+
+[dependencies]
+kindling = { path = "../kindling" }
+iced = { workspace = true }

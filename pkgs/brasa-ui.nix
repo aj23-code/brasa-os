@@ -10,6 +10,7 @@
 #   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password
 #   brasa-settings        Brasa Settings
 #   brasa-viewer          Brasa's image viewer (Image Viewer)
+#   brasa-calculator      Brasa's calculator (Calculator)
 {
   lib,
   rustPlatform,
@@ -109,6 +110,17 @@ rustPlatform.buildRustPackage {
     Categories=Graphics;Viewer;
     MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-icon;image/x-tga;image/qoi;image/x-portable-anymap;
     EOF
+    # Brasa's calculator.
+    cat > $out/share/applications/brasa-calculator.desktop <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Calculator
+    Comment=Sums, percentages and scientific maths
+    Exec=brasa-calculator
+    Icon=brasa-calculator
+    Categories=Utility;Calculator;
+    Keywords=maths;math;sum;add;scientific;
+    EOF
     # The installer in app lists on the installer's own desktop.
     # No app entry for the installer: the installer ISO runs it on its own
     # (cage), and installed systems have nothing to install.
@@ -123,7 +135,7 @@ rustPlatform.buildRustPackage {
   # installer also gets the disk tools it calls.
   postFixup = ''
     # The compositor loads EGL at runtime and paints title bars in Inter.
-    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-settings; do
+    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-settings brasa-calculator; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     # Settings names keyboard layouts from xkeyboard-config's list.

@@ -151,7 +151,6 @@ in
       # wl-paste (brasa-clipboard-history below).
       pkgs.cliphist
       pkgs.wl-clipboard
-      pkgs.qalculate-qt # calculator
       # Brasa's core apps: COSMIC's (in Kindling's colours, written by
       # brasa-portal through brasa-cosmic-theme), and Mission Center to see
       # what is running. Pictures open in Brasa's own viewer (brasa-ui);
