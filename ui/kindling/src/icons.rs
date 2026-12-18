@@ -85,6 +85,7 @@ icons! {
     Controller => "game-controller",
     Clock => "clock",
     Camera => "camera",
+    Printer => "printer",
     Folder => "folder",
     Globe => "globe",
     Terminal => "terminal-window",

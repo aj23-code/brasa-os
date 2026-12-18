@@ -102,5 +102,21 @@
     # wlr-randr shows and changes the session's screens from a terminal
     # (wlr-output-management), to compare with Settings' Displays page.
     environment.systemPackages = [ pkgs.wlr-randr ];
+
+    # A pretend network printer for Settings > Printers: CUPS's ippeveprinter
+    # announces "Brasa Test Printer" over DNS-SD (Avahi publishes it in the VM
+    # only) and keeps what it is sent in /var/lib/brasa-test-printer.
+    services.avahi.settings.publish."disable-publishing" = lib.mkForce false;
+    # Its address too, so the printer can be resolved (a real printer announces its own).
+    services.avahi.settings.publish."publish-addresses" = lib.mkForce true;
+    services.avahi.publish = { enable = true; userServices = true; };
+    systemd.services.brasa-test-printer = {
+      wantedBy = [ "multi-user.target" ];
+      after = [ "avahi-daemon.service" ];
+      serviceConfig = {
+        StateDirectory = "brasa-test-printer";
+        ExecStart = "${pkgs.cups}/bin/ippeveprinter -k -p 8631 -d /var/lib/brasa-test-printer -M Brasa -m 'Test Printer' -f application/pdf,image/pwg-raster,image/urf 'Brasa Test Printer'";
+      };
+    };
   };
 }

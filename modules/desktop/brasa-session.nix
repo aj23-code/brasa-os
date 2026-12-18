@@ -141,6 +141,7 @@ in
   config = {
     environment.systemPackages = [
       brasaPkgs.brasa-ui
+      brasaPkgs.brasa-test-page # Settings > Printers' test page
       brasaPkgs.brasa-wallpapers
       session
       pkgs.xwayland-satellite # X11 apps (Steam, older programs)
@@ -168,6 +169,8 @@ in
         sed 's/^Icon=.*/Icon=brasa-files/' ${pkgs.cosmic-files}/share/applications/com.system76.CosmicFiles.desktop > $out/share/applications/com.system76.CosmicFiles.desktop
         sed 's/^Icon=.*/Icon=brasa-store/' ${pkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop > $out/share/applications/com.system76.CosmicStore.desktop
         sed 's/^Icon=.*/Icon=brasa-terminal/' ${pkgs.cosmic-term}/share/applications/com.system76.CosmicTerm.desktop > $out/share/applications/com.system76.CosmicTerm.desktop
+        # CUPS's web page ("Manage Printing") stays out of the app menu: Settings > Printers does its job.
+        sed 's/^\[Desktop Entry\]$/[Desktop Entry]\nNoDisplay=true/' ${pkgs.cups}/share/applications/cups.desktop > $out/share/applications/cups.desktop
       ''))
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
@@ -202,7 +205,7 @@ in
     # colour emoji.
     fonts.packages = [ pkgs.inter pkgs.noto-fonts pkgs.noto-fonts-cjk-sans pkgs.noto-fonts-color-emoji ];
     # Plasma linked these for its picker; the compositor reads them from here.
-    environment.pathsToLink = [ "/share/wallpapers" "/share/icons" ];
+    environment.pathsToLink = [ "/share/wallpapers" "/share/icons" "/share/brasa" ];
 
     # Login: Brasa's login screen on greetd.
     services.greetd = {

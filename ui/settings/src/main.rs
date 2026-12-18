@@ -1,12 +1,13 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
 //! Usage: brasa-settings [network | bluetooth | sound | displays | appearance |
-//!                        screen-lock | power | users | keyboard | date-time | default-apps | updates | about]
+//!                        screen-lock | power | users | keyboard | printers | date-time | default-apps |
+//!                        updates | about]
 //!        (the page to open on; when Settings is already open it switches page)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
 //! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
-//! keyboard and mouse, date and time, default apps; updates, about (Bluetooth
+//! keyboard and mouse, printers, date and time, default apps; updates, about (Bluetooth
 //! shows only on computers that have it).
 //!
 //! The window follows the look chosen on the Appearance page as it changes.
@@ -28,6 +29,7 @@ mod lock;
 mod network;
 mod outputs;
 mod power;
+mod printers;
 mod single;
 mod sound;
 mod ui;
@@ -53,6 +55,7 @@ enum PageId {
     Power,
     Users,
     Keyboard,
+    Printers,
     DateTime,
     DefaultApps,
     Updates,
@@ -60,7 +63,7 @@ enum PageId {
 }
 
 impl PageId {
-    const ALL: [PageId; 13] = [
+    const ALL: [PageId; 14] = [
         PageId::Network,
         PageId::Bluetooth,
         PageId::Sound,
@@ -70,6 +73,7 @@ impl PageId {
         PageId::Power,
         PageId::Users,
         PageId::Keyboard,
+        PageId::Printers,
         PageId::DateTime,
         PageId::DefaultApps,
         PageId::Updates,
@@ -92,6 +96,7 @@ impl PageId {
             PageId::Power => "Power",
             PageId::Users => "Users",
             PageId::Keyboard => "Keyboard & mouse",
+            PageId::Printers => "Printers",
             PageId::DateTime => "Date & time",
             PageId::DefaultApps => "Default apps",
             PageId::Updates => "Updates",
@@ -110,6 +115,7 @@ impl PageId {
             PageId::Power => Icon::Power,
             PageId::Users => Icon::Users,
             PageId::Keyboard => Icon::Keyboard,
+            PageId::Printers => Icon::Printer,
             PageId::DateTime => Icon::Clock,
             PageId::DefaultApps => Icon::Apps,
             PageId::Updates => Icon::RotateRight,
@@ -128,6 +134,7 @@ impl PageId {
             "power" => Some(PageId::Power),
             "users" => Some(PageId::Users),
             "keyboard" | "mouse" => Some(PageId::Keyboard),
+            "printers" | "printer" => Some(PageId::Printers),
             "date-time" | "time" => Some(PageId::DateTime),
             "default-apps" => Some(PageId::DefaultApps),
             "updates" => Some(PageId::Updates),
@@ -150,6 +157,7 @@ enum Message {
     Power(power::Message),
     Users(users::Message),
     Keyboard(input::Message),
+    Printers(printers::Message),
     DefaultApps(default_apps::Message),
     DateTime(datetime::Message),
     Night(night::Message),
@@ -171,6 +179,7 @@ struct Settings {
     power: power::Page,
     users: users::Page,
     keyboard: input::Page,
+    printers: printers::Page,
     default_apps: default_apps::Page,
     datetime: datetime::Page,
     night: night::Page,
@@ -186,7 +195,7 @@ fn main() -> iced::Result {
     let page = match &arg {
         None => PageId::Network,
         Some(arg) => PageId::from_arg(arg).unwrap_or_else(|| {
-            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock | power | users | keyboard | default-apps | about]");
+            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock | power | users | keyboard | printers | date-time | default-apps | updates | about]");
             std::process::exit(2);
         }),
     };
@@ -214,6 +223,7 @@ fn main() -> iced::Result {
                 power: power::Page::load(),
                 users: users::Page::default(),
                 keyboard: input::Page::load(),
+                printers: printers::Page::default(),
                 default_apps: default_apps::Page::load(),
                 datetime: datetime::Page::default(),
                 night: night::Page::load(),
@@ -267,6 +277,7 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
                 PageId::Users => tasks.push(s.users.load().map(Message::Users)),
                 PageId::Updates => tasks.push(Task::done(Message::Updates(updates::Message::Tick))),
                 PageId::DateTime => tasks.push(s.datetime.load().map(Message::DateTime)),
+                PageId::Printers => tasks.push(s.printers.load().map(Message::Printers)),
                 // Apps installed since are listed.
                 PageId::DefaultApps => s.default_apps = default_apps::Page::load(),
                 _ => {}
@@ -299,6 +310,7 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
         Message::Power(m) => return s.power.update(m).map(Message::Power),
         Message::Users(m) => return s.users.update(m).map(Message::Users),
         Message::Keyboard(m) => return s.keyboard.update(m).map(Message::Keyboard),
+        Message::Printers(m) => return s.printers.update(m).map(Message::Printers),
         Message::DefaultApps(m) => return s.default_apps.update(m).map(Message::DefaultApps),
         Message::DateTime(m) => return s.datetime.update(m).map(Message::DateTime),
         Message::Night(m) => s.night.update(m),
@@ -332,6 +344,10 @@ fn subscription(s: &Settings) -> Subscription<Message> {
     if s.page == PageId::Updates {
         subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Updates(updates::Message::Tick)));
     }
+    // Printers and jobs change as things print.
+    if s.page == PageId::Printers {
+        subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::Printers(printers::Message::Refresh)));
+    }
     if s.displays.counting() {
         subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick)));
     }
@@ -361,6 +377,7 @@ fn view(s: &Settings) -> Element<'_, Message> {
         PageId::Power => s.power.view(look).map(Message::Power),
         PageId::Users => s.users.view(look).map(Message::Users),
         PageId::Keyboard => s.keyboard.view(look).map(Message::Keyboard),
+        PageId::Printers => s.printers.view(look).map(Message::Printers),
         PageId::DefaultApps => s.default_apps.view(look).map(Message::DefaultApps),
         PageId::Updates => s.updates.view(look).map(Message::Updates),
         PageId::DateTime => s.datetime.view(look).map(Message::DateTime),

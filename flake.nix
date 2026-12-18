@@ -45,6 +45,7 @@
         brasa-ui = pkgs.callPackage ./pkgs/brasa-ui.nix { };
         brasa-wallpapers = pkgs.callPackage ./pkgs/brasa-wallpapers.nix { };
         brasa-cosmic-theme = pkgs.callPackage ./pkgs/brasa-cosmic-theme.nix { };
+        brasa-test-page = pkgs.callPackage ./pkgs/brasa-test-page.nix { };
       };
 
       nixosConfigurations = {

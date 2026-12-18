@@ -62,6 +62,9 @@
 
     # Printing: printers on the network (and most USB ones) work without
     # drivers (IPP Everywhere, found through Avahi); apps' print dialogs list them.
+    # Settings > Printers adds, removes and manages them. Not yet: USB printers
+    # through ipp-usb, whose NixOS module makes Avahi announce this computer's
+    # name and addresses on the network (see docs/privacy.md).
     services.printing.enable = true;
 
     # Firmware updates for the motherboard, drives and accessories (LVFS).
