@@ -13,6 +13,7 @@
 pub mod greetd;
 pub mod pam;
 pub mod polkit;
+pub mod sessions;
 pub mod users;
 
 use std::path::{Path, PathBuf};
@@ -173,6 +174,9 @@ pub struct Card<'a, M> {
     pub on_submit: M,
     /// Shown above the card (the login screen's choice of person).
     pub above: Option<Element<'a, M>>,
+    /// Shown under the card (the login screen's choice of session, when
+    /// there is more than one).
+    pub below: Option<Element<'a, M>>,
     /// Shown at the bottom right (the power button, [`power_corner`]).
     pub corner: Option<Element<'a, M>>,
 }
@@ -264,6 +268,9 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
         middle = middle.push(above).push(Space::new().height(space::MD));
     }
     middle = middle.push(glass);
+    if let Some(below) = card.below {
+        middle = middle.push(Space::new().height(space::MD)).push(below);
+    }
 
     let mut layers = stack![backdrop, dim, container(middle).center(Length::Fill)];
     if let Some(corner) = card.corner {

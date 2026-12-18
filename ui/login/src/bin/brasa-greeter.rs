@@ -1,12 +1,14 @@
 //! brasa-greeter: Brasa's login screen. greetd runs it inside Brasa's
 //! compositor (kiosk mode), where it is a full-screen panel holding the
 //! keyboard; it logs the chosen person in through greetd and starts their
-//! session (`BRASA_SESSION_CMD`, default `brasa-session`). The power button
-//! at the bottom right opens Sleep, Restart and Shut down.
+//! session: the desktop, or with more than one (Blaze's game mode, see
+//! `brasa_login::sessions`) the one picked under the card, which starts as
+//! the person's last. The power button at the bottom right opens Sleep,
+//! Restart and Shut down.
 
 use std::time::Duration;
 
-use brasa_login::{greetd, users, Card, Power, PASSWORD_FIELD};
+use brasa_login::{greetd, sessions, users, Card, Power, PASSWORD_FIELD};
 use chrono::{DateTime, Local};
 use iced::widget::{image, row};
 use iced::{Color, Element, Task, Theme};
@@ -20,6 +22,9 @@ struct Greeter {
     look: Look,
     users: Vec<users::User>,
     chosen: usize,
+    sessions: Vec<sessions::Session>,
+    /// Which of `sessions` to start.
+    session: usize,
     wallpaper: Option<image::Handle>,
     now: DateTime<Local>,
     password: String,
@@ -34,6 +39,7 @@ struct Greeter {
 enum Message {
     Tick,
     Choose(usize),
+    Session(usize),
     Password(String),
     Submit,
     LoggedIn(Result<(), String>),
@@ -62,10 +68,15 @@ fn main() -> Result<(), iced_layershell::Error> {
     };
     iced_layershell::application(
         move || {
+            let users = users::login_users();
+            let sessions = sessions::available();
+            let session = users.first().map_or(0, |u| sessions::last(&u.name, &sessions));
             let greeter = Greeter {
                 look: Look::new(mode, kindling::SizeMode::Desk),
-                users: users::login_users(),
+                users,
                 chosen: 0,
+                sessions,
+                session,
                 wallpaper: brasa_login::wallpaper(mode).map(image::Handle::from_path),
                 now: Local::now(),
                 password: String::new(),
@@ -106,8 +117,15 @@ fn update(g: &mut Greeter, message: Message) -> Task<Message> {
         Message::Choose(i) => {
             if !g.busy && i < g.users.len() {
                 g.chosen = i;
+                g.session = sessions::last(&g.users[i].name, &g.sessions);
                 g.password.clear();
                 g.note = None;
+                return iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD));
+            }
+        }
+        Message::Session(i) => {
+            if !g.busy && i < g.sessions.len() {
+                g.session = i;
                 return iced::widget::operation::focus(iced::widget::Id::new(PASSWORD_FIELD));
             }
         }
@@ -124,10 +142,16 @@ fn update(g: &mut Greeter, message: Message) -> Task<Message> {
             }
             g.busy = true;
             let (name, password) = (user.name.clone(), std::mem::take(&mut g.password));
-            let cmd = std::env::var("BRASA_SESSION_CMD").unwrap_or_else(|_| "brasa-session".into()).split_whitespace().map(str::to_string).collect();
+            let Some(session) = g.sessions.get(g.session) else { return Task::none() };
+            let cmd = session.command.clone();
+            let picked = session.name.clone();
             let (tx, rx) = futures::channel::oneshot::channel();
             std::thread::spawn(move || {
-                let result = greetd::log_in(&name, &password, cmd).map_err(|e| match e {
+                let result = greetd::log_in(&name, &password, cmd);
+                if result.is_ok() {
+                    sessions::remember(&name, &picked);
+                }
+                let result = result.map_err(|e| match e {
                     greetd::LoginError::WrongPassword => "Wrong password. Try again.".to_string(),
                     greetd::LoginError::Other(e) => format!("Couldn't log in: {e}"),
                 });
@@ -168,6 +192,17 @@ fn view(g: &Greeter) -> Element<'_, Message> {
             })
             .into()
     });
+    // More than one session: which to start, under the card.
+    let below = (g.sessions.len() > 1).then(|| {
+        g.sessions
+            .iter()
+            .enumerate()
+            .fold(row![].spacing(kindling::space::XS), |r, (i, s)| {
+                let kind = if i == g.session { ButtonKind::Primary } else { ButtonKind::Secondary };
+                r.push(kindling::components::button(g.look, kind, &s.name, Message::Session(i)))
+            })
+            .into()
+    });
     brasa_login::screen(
         g.look,
         g.wallpaper.as_ref(),
@@ -182,6 +217,7 @@ fn view(g: &Greeter) -> Element<'_, Message> {
             on_input: Message::Password,
             on_submit: Message::Submit,
             above,
+            below,
             corner: Some(brasa_login::power_corner(g.look, g.power_open, Message::TogglePower, Message::Power)),
         },
     )

@@ -156,6 +156,9 @@ struct OutputSurface {
     dark: bool,
     /// The next frame repaints everything (after waking).
     repaint_all: bool,
+    /// The colour temperature its gamma table shows (night light); 0 when
+    /// unknown (just set up, or back from another console).
+    kelvin: u32,
 }
 
 /// Where an output is in its draw cycle.
@@ -257,6 +260,7 @@ pub fn init(event_loop: &mut EventLoop<'static, Brasa>, state: &mut Brasa) -> Re
                     }
                     for s in gpu.outputs.values_mut() {
                         s.redraw = Redraw::Idle;
+                        s.kelvin = 0;
                     }
                 }
             }
@@ -472,7 +476,7 @@ fn enable(state: &mut Brasa, mut head: Head, mode: Option<DrmMode>, scale: Optio
                 drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
             }
             info!(output = head.name, id = head.id(), size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
-            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false });
+            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false, kelvin: 0 });
         }
         Err(err) => {
             warn!(output = head.name, "could not set up the screen: {err}");
@@ -786,6 +790,37 @@ fn set_vrr(surface: &mut OutputSurface, want: bool) {
             Err(err) => warn!(output = name, "could not switch variable refresh rate: {err}"),
         }
     });
+}
+
+impl UdevData {
+    /// Night light: write each screen's gamma table for `kelvin` where it
+    /// shows something else. Screens without one (some virtual GPUs) stay as
+    /// they are.
+    pub fn set_temperature(&mut self, kelvin: u32) {
+        if !self.session.is_active() {
+            return;
+        }
+        let Some(gpu) = &mut self.gpu else { return };
+        for (crtc, s) in gpu.outputs.iter_mut() {
+            if s.kelvin == kelvin {
+                continue;
+            }
+            s.kelvin = kelvin;
+            let device = gpu.manager.device();
+            let size = match device.get_crtc(*crtc) {
+                Ok(info) => info.gamma_length() as usize,
+                Err(_) => continue,
+            };
+            if size < 2 {
+                continue;
+            }
+            let [r, g, b] = crate::night::ramps(kelvin, size);
+            match device.set_gamma(*crtc, &r, &g, &b) {
+                Ok(()) => info!(output = s.head.name, kelvin, "night light"),
+                Err(err) => warn!(output = s.head.name, "could not set the colour table: {err}"),
+            }
+        }
+    }
 }
 
 fn set_redraw(state: &mut Brasa, crtc: crtc::Handle, redraw: Redraw) {

@@ -66,6 +66,13 @@ pub fn queue_redraw(state: &mut Brasa, output: &Output) {
     }
 }
 
+/// Night light: show every screen at `kelvin` (6500: unchanged).
+pub fn set_temperature(state: &mut Brasa, kelvin: u32) {
+    if let Backend::Udev(u) = &mut state.backend {
+        u.set_temperature(kelvin);
+    }
+}
+
 pub fn change_vt(state: &mut Brasa, vt: i32) {
     if let Backend::Udev(u) = &mut state.backend {
         u.change_vt(vt);

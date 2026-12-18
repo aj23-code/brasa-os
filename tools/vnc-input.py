@@ -28,7 +28,7 @@ import time
 KEYS = {
     "Return": 0xFF0D, "Escape": 0xFF1B, "Tab": 0xFF09, "BackSpace": 0xFF08,
     "Up": 0xFF52, "Down": 0xFF54, "Left": 0xFF51, "Right": 0xFF53,
-    "Shift": 0xFFE1, "Control": 0xFFE3, "Alt": 0xFFE9, "Super": 0xFFEB, "Delete": 0xFFFF,
+    "Shift": 0xFFE1, "Control": 0xFFE3, "Alt": 0xFFE9, "Super": 0xFFEB, "Delete": 0xFFFF, "Print": 0xFF61,
     **{f"F{n}": 0xFFBE + n - 1 for n in range(1, 13)},
 }
 

@@ -68,6 +68,8 @@ pub struct Settings {
     pub apps: Apps,
     #[serde(skip_serializing_if = "is_default")]
     pub dock: Dock,
+    #[serde(skip_serializing_if = "is_default")]
+    pub night_light: NightLight,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<Display>,
 }
@@ -225,6 +227,57 @@ pub struct Apps {
     pub terminal: Option<String>,
 }
 
+/// Night light: warmer colours in the evening, easier on the eyes. The
+/// screens warm up over half an hour from `from`, and cool back down over
+/// half an hour until `to` (local times, "HH:MM").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightLight {
+    pub enabled: bool,
+    /// How warm, in kelvin: 6500 is daylight (no change), lower is warmer.
+    pub warmth: u32,
+    pub from: String,
+    pub to: String,
+}
+
+impl Default for NightLight {
+    fn default() -> Self {
+        NightLight { enabled: false, warmth: 4000, from: "20:00".into(), to: "07:00".into() }
+    }
+}
+
+impl NightLight {
+    /// The colour temperature wanted at `minute` (minutes since local
+    /// midnight): 6500 by day, `warmth` at night, eased between.
+    pub fn kelvin_at(&self, minute: u32) -> u32 {
+        const DAY: f32 = 6500.0;
+        const RAMP: f32 = 30.0;
+        let (Some(from), Some(to)) = (minutes(&self.from), minutes(&self.to)) else { return DAY as u32 };
+        if !self.enabled || from == to {
+            return DAY as u32;
+        }
+        let night = self.warmth.clamp(1000, 6500) as f32;
+        // Minutes since `start`, wrapping round midnight.
+        let since = |start: u32| ((minute + 1440 - start) % 1440) as f32;
+        let length = ((to + 1440 - from) % 1440) as f32;
+        let into = since(from);
+        let amount = if into < length {
+            // Night: warming over the first half hour, cooling over the last.
+            (into / RAMP).min((length - into) / RAMP).min(1.0)
+        } else {
+            0.0
+        };
+        (DAY + (night - DAY) * amount).round() as u32
+    }
+}
+
+/// "HH:MM" as minutes since midnight.
+pub fn minutes(time: &str) -> Option<u32> {
+    let (h, m) = time.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
 /// The dock.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -372,6 +425,7 @@ mod tests {
             input: Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], touchpad_tap: false, ..Input::default() },
             apps: Apps { terminal: Some("foot".into()) },
             dock: Dock { pinned: Some(vec!["firefox.desktop".into()]) },
+            night_light: NightLight { enabled: true, ..NightLight::default() },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };
         assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
@@ -426,5 +480,20 @@ mod tests {
         assert!(watch.changed());
         assert_eq!(load_from(&path).0, Settings::default());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn night_light_warms_and_cools() {
+        let n = NightLight { enabled: true, warmth: 4000, from: "20:00".into(), to: "07:00".into() };
+        assert_eq!(n.kelvin_at(12 * 60), 6500);
+        assert_eq!(n.kelvin_at(20 * 60), 6500);
+        assert_eq!(n.kelvin_at(20 * 60 + 15), 5250);
+        assert_eq!(n.kelvin_at(23 * 60), 4000);
+        assert_eq!(n.kelvin_at(3 * 60), 4000);
+        assert_eq!(n.kelvin_at(6 * 60 + 45), 5250);
+        assert_eq!(n.kelvin_at(7 * 60), 6500);
+        assert_eq!(NightLight { enabled: false, ..n.clone() }.kelvin_at(23 * 60), 6500);
+        assert_eq!(minutes("7:05"), Some(425));
+        assert_eq!(minutes("24:00"), None);
     }
 }

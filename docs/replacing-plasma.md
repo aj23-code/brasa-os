@@ -46,7 +46,7 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    [settings-app.md](settings-app.md). **Status 2026-12-14:** `ui/settings` with the
    Displays and Screen lock pages, opened from the bar; Appearance, then Network,
    Bluetooth and Sound, then Power, Users, Keyboard & mouse, Default apps and About
-   followed. Updates waits for an update mechanism. GTK and Qt theming done the same day, and the core apps chosen (see the table). COSMIC apps, Mission Center and the defaults installed the same day. The COSMIC Store with Flathub followed. Brasa's own app icons and Image Viewer followed. Next: remove Plasma from the Brasa machines once the VM is usable day to day (step 5).
+   followed. Updates built 2026-12-17 (`modules/desktop/updates.nix`): nixpkgs updates and firmware; Brasa's own code waits for a place to publish from. GTK and Qt theming done the same day, and the core apps chosen (see the table). COSMIC apps, Mission Center and the defaults installed the same day. The COSMIC Store with Flathub followed. Brasa's own app icons and Image Viewer followed. Next: remove Plasma from the Brasa machines once the VM is usable day to day (step 5).
 5. **Remove Plasma** from `modules/desktop/` once the Plasma-free VM is usable day to
    day. Blaze keeps Plasma until gaming works on our compositor (see "Games" below).
    Then the privacy pass (including what checking Flathub for updates sends).
@@ -57,12 +57,11 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
    bar, dock and notifications as session defaults (they were set only in the
    test VM before) and Firefox. `hosts/desktop-brasa` folded into `hosts/desktop`.
    Open because of it: HDR and tearing on the desktop (VRR added 2026-12-16); the wallpaper setter isn't needed (Brasa reads its own wallpapers).
-   Game mode waits for Brasa's own launcher: on Blaze it is a Gamescope session
-   running that launcher full screen (see below), not Steam's own game mode, so
-   the login screen gets a session choice only once the launcher exists (Blaze
-   only; Forge never shows one). Steam's Gamescope session left in
-   `modules/desktop/gaming.nix` from the Plasma days is unused (the login screen
-   can't start it); it goes, or is reworked to run the launcher, then.
+   Game mode (2026-12-17): built, then kept off. Blaze is a desktop made for
+   gaming and for every day, with no console mode; game mode (a Gamescope
+   session on the login screen) is for Spark, behind
+   `brasa.gaming.gameMode.enable` (see below). NixOS's own Steam session is no
+   longer used.
 
 ## Compositor choice: Smithay
 
@@ -90,10 +89,21 @@ So:
   page flips, which Smithay 0.7 lacks), and HDR (needs the Wayland colour-management
   protocol in Smithay). Gamescope stays available as an optional wrapper for one game
   (FSR, a frame cap).
-- **Game mode (Blaze; Spark too if chosen when Spark work starts):** a Gamescope
+- **Game mode (Spark; not Blaze, decided 2026-12-17: Blaze is a desktop for gaming and every day):** a Gamescope
   session owns the screen (like SteamOS) and runs Brasa's own launcher full screen.
-  HDR and VRR work fully there from day one, independent of our compositor. It waits
-  for the launcher.
+  HDR and VRR work fully there from day one, independent of our compositor. Done
+  2026-12-17, with Steam (`-gamepadui -steamos3`) standing in for the launcher:
+  `brasa-game-mode` in `modules/desktop/gaming.nix`, chosen on the login screen
+  (`brasa.loginSessions`, `ui/login/src/sessions.rs`). Switching: the Game mode app
+  on the desktop and Steam's "Switch to Desktop" each remember the other session and
+  end this one, so the login screen comes back with it picked (a password is asked
+  each time; switching without one would need greetd to log in without it). When the
+  launcher exists, it replaces `brasa.gaming.gameMode.launcher` and needs its own
+  way back to the desktop. Off everywhere (`brasa.gaming.gameMode.enable`) until
+  Spark turns it on. Decided for Spark (2026-12-17): switching between game mode
+  and the desktop asks for no password, as on SteamOS (planned: the session being
+  left gives a single-use pass that logs the same person straight into the other
+  session within seconds; a stranger at the login screen gets nothing from it).
 
 **Brasa in-game overlay:** possible in both modes. Nested, it is just one of our shell
 surfaces above the Gamescope window. In a Gamescope session (game mode), it uses Gamescope's

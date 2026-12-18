@@ -62,6 +62,7 @@ const PASSWORD_FIELD: &str = "wifi-password";
 const NOTES_SHOWN: usize = 3;
 
 mod app_menu;
+mod clipboard;
 mod apps;
 mod hardware;
 mod popups;
@@ -260,6 +261,10 @@ fn main() -> Result<(), iced_layershell::Error> {
     // The app menu is its own short-lived program (app_menu.rs).
     if std::env::args().nth(1).as_deref() == Some("apps") {
         return app_menu::run(base_settings(), size_mode);
+    }
+    // Clipboard history (Super+V), also its own program (clipboard.rs).
+    if std::env::args().nth(1).as_deref() == Some("clipboard") {
+        return clipboard::run(base_settings(), size_mode);
     }
     let part = match std::env::args().nth(1).as_deref() {
         Some("bar") => Part::Bar,

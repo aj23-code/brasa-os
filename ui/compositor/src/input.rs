@@ -7,6 +7,8 @@
 //!   Super+Up / Super+Down  maximise / restore
 //!   Super+F                full screen on/off
 //!   Super+M                minimise (the dock brings it back)
+//!   Print                  screenshot of an area (Shift+Print: every screen)
+//!   Super+V                clipboard history
 //!   Super+drag             move a window from anywhere in it; Super+right-drag resizes
 //!   Ctrl+Alt+F1..F12       switch to another console (on a real session)
 //!   Ctrl+Alt+Backspace     quit the compositor (ends the session)
@@ -73,6 +75,10 @@ enum Action {
     Vt(i32),
     /// The power button (Settings decides what it does).
     PowerButton,
+    /// Print: a screenshot of an area (`true`: of every screen).
+    Screenshot(bool),
+    /// Super+V: clipboard history.
+    Clipboard,
 }
 
 /// Remembered between events.
@@ -179,6 +185,8 @@ impl Brasa {
                 crate::spawn(&cmd, &self.socket_name)
             }
             Action::PowerButton => crate::power::button(self),
+            Action::Screenshot(all) => crate::spawn(&["brasa-screenshot".to_string(), if all { "screen" } else { "area" }.to_string()], &self.socket_name),
+            Action::Clipboard => crate::spawn(&["kindling-panel-test".to_string(), "clipboard".to_string()], &self.socket_name),
             Action::Close => shell::close_focused(self),
             Action::Minimize => shell::minimize_focused(self),
             Action::Cycle => shell::cycle_windows(self),
@@ -579,6 +587,9 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
         // A kiosk shows one app; no window shortcuts that could escape it.
         return None;
     }
+    if sym == keysyms::KEY_Print && !mods.ctrl && !mods.alt && !mods.logo {
+        return Some(Action::Screenshot(mods.shift));
+    }
     if mods.alt && !mods.ctrl && !mods.logo && key == keysyms::KEY_F4 {
         return Some(Action::Close);
     }
@@ -594,6 +605,7 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
         keysyms::KEY_f | keysyms::KEY_F => Some(Action::Fullscreen),
         keysyms::KEY_m | keysyms::KEY_M => Some(Action::Minimize),
         keysyms::KEY_l | keysyms::KEY_L => Some(Action::Lock),
+        keysyms::KEY_v | keysyms::KEY_V => Some(Action::Clipboard),
         _ => None,
     }
 }
@@ -651,6 +663,8 @@ mod tests {
         assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_m, None, false), Some(Action::Minimize));
         assert_eq!(shortcut(&mods(false, false, true), keysyms::KEY_F4, None, false), Some(Action::Close));
         assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_q, None, false), None);
+        assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_Print, None, false), Some(Action::Screenshot(false)));
+        assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_v, None, false), Some(Action::Clipboard));
     }
 
     #[test]

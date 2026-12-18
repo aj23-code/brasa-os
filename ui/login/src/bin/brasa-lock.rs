@@ -140,6 +140,7 @@ fn view(lock: &Lock, _window: iced::window::Id) -> Element<'_, Message> {
             on_input: Message::Password,
             on_submit: Message::Submit,
             above: None,
+            below: None,
             corner: Some(brasa_login::power_corner(lock.look, lock.power_open, Message::TogglePower, Message::Power)),
         },
     )

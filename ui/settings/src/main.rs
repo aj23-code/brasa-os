@@ -1,13 +1,13 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
 //! Usage: brasa-settings [network | bluetooth | sound | displays | appearance |
-//!                        screen-lock | power | users | keyboard | default-apps | about]
+//!                        screen-lock | power | users | keyboard | date-time | default-apps | updates | about]
 //!        (the page to open on; when Settings is already open it switches page)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
 //! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
-//! keyboard and mouse, default apps; updates, about. Everything but Updates is
-//! built (Bluetooth shows only on computers that have it).
+//! keyboard and mouse, date and time, default apps; updates, about (Bluetooth
+//! shows only on computers that have it).
 //!
 //! The window follows the look chosen on the Appearance page as it changes.
 //!
@@ -18,6 +18,9 @@
 mod about;
 mod appearance;
 mod bluetooth;
+mod datetime;
+mod night;
+mod updates;
 mod default_apps;
 mod displays;
 mod input;
@@ -50,12 +53,14 @@ enum PageId {
     Power,
     Users,
     Keyboard,
+    DateTime,
     DefaultApps,
+    Updates,
     About,
 }
 
 impl PageId {
-    const ALL: [PageId; 11] = [
+    const ALL: [PageId; 13] = [
         PageId::Network,
         PageId::Bluetooth,
         PageId::Sound,
@@ -65,13 +70,15 @@ impl PageId {
         PageId::Power,
         PageId::Users,
         PageId::Keyboard,
+        PageId::DateTime,
         PageId::DefaultApps,
+        PageId::Updates,
         PageId::About,
     ];
 
     /// The sidebar's groups start before these pages.
     fn starts_group(self) -> bool {
-        matches!(self, PageId::Displays | PageId::ScreenLock | PageId::Users | PageId::About)
+        matches!(self, PageId::Displays | PageId::ScreenLock | PageId::Users | PageId::Updates)
     }
 
     fn name(self) -> &'static str {
@@ -85,7 +92,9 @@ impl PageId {
             PageId::Power => "Power",
             PageId::Users => "Users",
             PageId::Keyboard => "Keyboard & mouse",
+            PageId::DateTime => "Date & time",
             PageId::DefaultApps => "Default apps",
+            PageId::Updates => "Updates",
             PageId::About => "About",
         }
     }
@@ -101,7 +110,9 @@ impl PageId {
             PageId::Power => Icon::Power,
             PageId::Users => Icon::Users,
             PageId::Keyboard => Icon::Keyboard,
+            PageId::DateTime => Icon::Clock,
             PageId::DefaultApps => Icon::Apps,
+            PageId::Updates => Icon::RotateRight,
             PageId::About => Icon::Info,
         }
     }
@@ -117,7 +128,9 @@ impl PageId {
             "power" => Some(PageId::Power),
             "users" => Some(PageId::Users),
             "keyboard" | "mouse" => Some(PageId::Keyboard),
+            "date-time" | "time" => Some(PageId::DateTime),
             "default-apps" => Some(PageId::DefaultApps),
+            "updates" => Some(PageId::Updates),
             "about" => Some(PageId::About),
             _ => None,
         }
@@ -138,6 +151,9 @@ enum Message {
     Users(users::Message),
     Keyboard(input::Message),
     DefaultApps(default_apps::Message),
+    DateTime(datetime::Message),
+    Night(night::Message),
+    Updates(updates::Message),
     Displays(displays::Message),
     Appearance(appearance::Message),
     Lock(lock::Message),
@@ -156,6 +172,9 @@ struct Settings {
     users: users::Page,
     keyboard: input::Page,
     default_apps: default_apps::Page,
+    datetime: datetime::Page,
+    night: night::Page,
+    updates: updates::Page,
     about: about::Page,
     displays: displays::Page,
     appearance: appearance::Page,
@@ -196,6 +215,9 @@ fn main() -> iced::Result {
                 users: users::Page::default(),
                 keyboard: input::Page::load(),
                 default_apps: default_apps::Page::load(),
+                datetime: datetime::Page::default(),
+                night: night::Page::load(),
+                updates: updates::Page::default(),
                 about: about::Page::load(),
                 displays: displays::Page::default(),
                 appearance: appearance::Page::load(),
@@ -243,6 +265,8 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
                 PageId::Bluetooth => tasks.push(s.bluetooth.shown(true).map(Message::Bluetooth)),
                 PageId::Network => tasks.push(s.network.shown().map(Message::Network)),
                 PageId::Users => tasks.push(s.users.load().map(Message::Users)),
+                PageId::Updates => tasks.push(Task::done(Message::Updates(updates::Message::Tick))),
+                PageId::DateTime => tasks.push(s.datetime.load().map(Message::DateTime)),
                 // Apps installed since are listed.
                 PageId::DefaultApps => s.default_apps = default_apps::Page::load(),
                 _ => {}
@@ -276,6 +300,9 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
         Message::Users(m) => return s.users.update(m).map(Message::Users),
         Message::Keyboard(m) => return s.keyboard.update(m).map(Message::Keyboard),
         Message::DefaultApps(m) => return s.default_apps.update(m).map(Message::DefaultApps),
+        Message::DateTime(m) => return s.datetime.update(m).map(Message::DateTime),
+        Message::Night(m) => s.night.update(m),
+        Message::Updates(m) => return s.updates.update(m).map(Message::Updates),
         Message::Displays(m) => s.displays.update(m),
         Message::Appearance(m) => {
             let task = s.appearance.update(m).map(Message::Appearance);
@@ -301,6 +328,10 @@ fn subscription(s: &Settings) -> Subscription<Message> {
     let services = Subscription::run(services::watch).map(Message::Service);
     let asked = Subscription::run(single::requests).map(Message::Asked);
     let mut subs = vec![screens, look, services, asked];
+    // The update's progress, while the page shows.
+    if s.page == PageId::Updates {
+        subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Updates(updates::Message::Tick)));
+    }
     if s.displays.counting() {
         subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick)));
     }
@@ -331,8 +362,10 @@ fn view(s: &Settings) -> Element<'_, Message> {
         PageId::Users => s.users.view(look).map(Message::Users),
         PageId::Keyboard => s.keyboard.view(look).map(Message::Keyboard),
         PageId::DefaultApps => s.default_apps.view(look).map(Message::DefaultApps),
+        PageId::Updates => s.updates.view(look).map(Message::Updates),
+        PageId::DateTime => s.datetime.view(look).map(Message::DateTime),
         PageId::About => s.about.view(look),
-        PageId::Displays => s.displays.view(look).map(Message::Displays),
+        PageId::Displays => column![s.displays.view(look).map(Message::Displays), s.night.view(look).map(Message::Night)].spacing(space::LG).into(),
         PageId::Appearance => s.appearance.view(look).map(Message::Appearance),
         PageId::ScreenLock => s.lock.view(look).map(Message::Lock),
     };

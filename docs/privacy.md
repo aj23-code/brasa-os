@@ -30,8 +30,19 @@ Flathub's list of apps; those and the rest it does are:
 | Local names (Avahi) | the local network only | Looks up printers and other machines' `.local` names. **Changed:** this computer announces its own name only when SSH is on (`brasa.ssh.enable`), the one thing that needs it |
 
 Not present: no NetworkManager connectivity check (NixOS sets none), no
-location service (geoclue off), no firmware update checks (fwupd off), no
-automatic system upgrades, no crash reporting.
+location service (geoclue off), no automatic firmware or system update
+checks, no crash reporting.
+
+Only when the person asks (Settings > Updates, added 2026-12-17):
+
+| What | Contacts | Notes |
+|---|---|---|
+| Check for updates (`brasa-update`) | `github.com` / `api.github.com` (nixpkgs' newest version), then `cache.nixos.org` (the packages) | Nothing about the person is sent |
+| Firmware check and update (fwupd) | `cdn.fwupd.org` (LVFS's list and the firmware) | No reports are uploaded (`--no-unreported-check`; fwupd's refresh timer is off) |
+
+Kept on this computer only: the clipboard history (cliphist, `~/.cache/cliphist`,
+everything copied, including passwords, until cleared in Super+V). Printing
+looks for printers on the local network only (Avahi).
 
 ## Firefox
 

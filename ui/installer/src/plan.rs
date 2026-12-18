@@ -163,7 +163,8 @@ fn host_config(c: &Choices, boot: &Boot) -> String {
     s.push_str(&format!("  brasa.user = \"{}\";\n", c.username));
     s.push_str(&format!("  brasa.gaming.enable = {};\n", c.gaming));
     s.push_str(&format!("  brasa.dev.enable = {};\n\n", c.dev));
-    s.push_str(&format!("  time.timeZone = \"{}\";\n", c.timezone));
+    // No time.timeZone: the zone is /etc/localtime (set below), so Settings
+    // can change it later (timedated can't while NixOS sets it).
     s.push_str(&format!("  i18n.defaultLocale = \"{}\";\n", c.locale));
     s.push_str(&format!("  services.xserver.xkb.layout = \"{}\";\n", c.keyboard));
     s.push_str("  console.useXkbConfig = true;\n");
@@ -329,6 +330,8 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
         "nixos-install",
         &["--flake", "/mnt/etc/brasa#local", "--no-root-passwd", "--no-channel-copy"],
     ));
+    // The time zone, as a link timedated (Settings > Date & time) can change.
+    steps.push(Step::new("Setting the time zone", "ln", &["-sfn", &format!("/etc/zoneinfo/{}", c.timezone), "/mnt/etc/localtime"]));
     steps.push(Step::new("Creating your account", "nixos-enter", &["--root", "/mnt", "-c", "chpasswd"]).input(format!("{}:{}\n", c.username, c.password)).secret());
     steps.push(Step::new("Finishing", "umount", &["-R", "/mnt"]));
     if c.encrypt.is_some() {
@@ -437,7 +440,10 @@ mod tests {
         assert!(host.contains("brasa.dev.enable = false;"));
         assert!(host.contains("brasa.user = \"alex\";"));
         assert!(host.contains("modules/hardware/amd.nix"));
-        assert!(host.contains("Europe/London"));
+        // The time zone is a link Settings can change, not part of the host file.
+        assert!(!host.contains("time.timeZone"));
+        let zone = p.steps.iter().find(|s| s.program == "ln").unwrap();
+        assert_eq!(zone.args, ["-sfn", "/etc/zoneinfo/Europe/London", "/mnt/etc/localtime"]);
     }
 
     #[test]

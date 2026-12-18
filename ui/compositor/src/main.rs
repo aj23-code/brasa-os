@@ -7,6 +7,7 @@
 //! command line and input.rs for the shortcuts.
 
 mod anim;
+mod night;
 mod backend;
 mod blur;
 mod lock;
@@ -102,6 +103,7 @@ fn main() {
             crate::settings::check(state);
             crate::lock::check(state);
             crate::idle::check(state);
+            crate::night::check(state);
             smithay::reexports::calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(500))
         },
     );

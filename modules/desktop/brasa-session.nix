@@ -2,6 +2,7 @@
 # apps. The only desktop: Plasma was removed on 2026-12-15.
 #   brasa.compositor.panels      the shell's panels (bar, dock, notifications)
 #   brasa.compositor.startup     other programs started with the session
+#   brasa.loginSessions          the sessions the login screen offers
 # Login is greetd with Brasa's login screen (brasa-greeter, in the compositor's
 # kiosk mode); the lock screen is brasa-lock, started by brasa-lockd (and by
 # the compositor after 5 minutes idle). Apps asking for administrator rights
@@ -17,7 +18,8 @@ let
     export KINDLING_MODE=${cfg.compositor.theme}
     export BRASA_WALLPAPER=/run/current-system/sw/share/wallpapers/Brasa
     export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 XCURSOR_PATH=/run/current-system/sw/share/icons
-    export BRASA_XWAYLAND=0 BRASA_SESSION_CMD=brasa-session
+    export BRASA_XWAYLAND=0
+    export BRASA_SESSIONS=${lib.escapeShellArg (lib.concatMapStringsSep ";" (s: "${s.name}=${s.command}") cfg.loginSessions)}
     if ! ls /dev/dri/renderD* >/dev/null 2>&1; then
       export ICED_BACKEND=tiny-skia
     fi
@@ -41,6 +43,25 @@ let
       exit 0
     fi
     exec ${pkgs.slurp}/bin/slurp -o -r -f 'Monitor: %o' -w 0 -b 00000066 -s E8590C59
+  '';
+  # Print: a screenshot of an area (drag to pick; Escape cancels); Shift+Print
+  # (`screen`): every screen. Saved in Pictures/Screenshots, copied to the
+  # clipboard, and announced in a notification.
+  screenshot = pkgs.writeShellScriptBin "brasa-screenshot" ''
+    PATH=${lib.makeBinPath [ pkgs.grim pkgs.slurp pkgs.wl-clipboard pkgs.libnotify pkgs.coreutils pkgs.xdg-user-dirs ]}:$PATH
+    pictures=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")
+    dir="$pictures/Screenshots"
+    mkdir -p "$dir"
+    file="$dir/Screenshot $(date '+%Y-%m-%d %H-%M-%S').png"
+    if [ "''${1:-area}" = screen ]; then
+      grim "$file" || exit 1
+    else
+      # Dimmed screens; the area being picked is tinted in ember (no outline).
+      area=$(slurp -d -w 0 -b 00000066 -s E8590C33) || exit 0
+      grim -g "$area" "$file" || exit 1
+    fi
+    wl-copy --type image/png < "$file"
+    notify-send -a Screenshots -i "$file" "Screenshot taken" "Copied, and saved in Pictures/Screenshots."
   '';
   session = pkgs.writeShellScriptBin "brasa-session" ''
     export XDG_SESSION_TYPE=wayland
@@ -96,6 +117,20 @@ in
         another one.
       '';
     };
+    loginSessions = lib.mkOption {
+      type = lib.types.listOf (lib.types.submodule {
+        options = {
+          name = lib.mkOption { type = lib.types.str; description = "What the login screen calls it."; };
+          command = lib.mkOption { type = lib.types.str; description = "The program that runs it (no ; or =)."; };
+        };
+      });
+      default = [ ];
+      description = ''
+        Sessions the login screen offers, after the desktop (which is always
+        first). With more than one, they are buttons under the login card,
+        starting at each person's last (remembered in /var/lib/brasa-sessions).
+      '';
+    };
     compositor.theme = lib.mkOption {
       type = lib.types.enum [ "dark" "light" ];
       default = "dark";
@@ -110,6 +145,12 @@ in
       session
       pkgs.xwayland-satellite # X11 apps (Steam, older programs)
       pkgs.grim # screenshots from the command line (wlr-screencopy)
+      screenshot # Print and Shift+Print
+      # Clipboard history (Super+V): cliphist keeps what is copied, fed by
+      # wl-paste (brasa-clipboard-history below).
+      pkgs.cliphist
+      pkgs.wl-clipboard
+      pkgs.qalculate-qt # calculator
       # Brasa's core apps: COSMIC's (in Kindling's colours, written by
       # brasa-portal through brasa-cosmic-theme), and Mission Center to see
       # what is running. Pictures open in Brasa's own viewer (brasa-ui);
@@ -156,7 +197,10 @@ in
       enable = true;
       platformTheme = "qt5ct";
     };
-    fonts.packages = [ pkgs.inter ];
+    # Inter for Brasa itself; Noto for every script Inter lacks (Chinese,
+    # Japanese, Korean and the rest, common in games, chat and stores) and
+    # colour emoji.
+    fonts.packages = [ pkgs.inter pkgs.noto-fonts pkgs.noto-fonts-cjk-sans pkgs.noto-fonts-color-emoji ];
     # Plasma linked these for its picker; the compositor reads them from here.
     environment.pathsToLink = [ "/share/wallpapers" "/share/icons" ];
 
@@ -168,6 +212,11 @@ in
         user = "greeter";
       };
     };
+    brasa.loginSessions = lib.mkBefore [ { name = "Desktop"; command = "brasa-session"; } ];
+    # Each person's last session (brasa_login::sessions): the login screen
+    # writes it, and so do sessions switching to another (one file per
+    # person; sticky, so people can only replace their own).
+    systemd.tmpfiles.rules = [ "d /var/lib/brasa-sessions 1777 greeter greeter -" ];
     # The lock screen checks the password through PAM, under its own service.
     security.pam.services.brasa-lock = { };
 
@@ -204,6 +253,20 @@ in
         RestartSec = 1;
       };
     }) cfg.compositor.panels) // {
+      # Clipboard history: everything copied, kept by cliphist (its newest
+      # 750 entries, in ~/.cache/cliphist) for the Super+V picker.
+      brasa-clipboard-history = {
+        description = "Brasa clipboard history (cliphist)";
+        partOf = [ "brasa-session.target" ];
+        wantedBy = [ "brasa-session.target" ];
+        after = [ "brasa-session.target" ];
+        path = [ pkgs.wl-clipboard pkgs.cliphist ];
+        script = "exec wl-paste --watch cliphist store";
+        serviceConfig = {
+          Restart = "always";
+          RestartSec = 1;
+        };
+      };
       # Brasa's portal (settings for apps) starts with the session rather than
       # when an app first asks, because it also writes the GTK and Qt themes
       # (brasa-services' app_themes) that apps read as they start.

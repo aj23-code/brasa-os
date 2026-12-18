@@ -83,6 +83,8 @@ icons! {
     Bluetooth => "bluetooth",
     BluetoothConnected => "bluetooth-connected",
     Controller => "game-controller",
+    Clock => "clock",
+    Camera => "camera",
     Folder => "folder",
     Globe => "globe",
     Terminal => "terminal-window",

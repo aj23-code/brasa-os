@@ -34,6 +34,8 @@ pub mod portal;
 pub mod power;
 pub mod sound;
 pub mod system;
+pub mod time;
+pub mod updates;
 pub mod users;
 mod util;
 

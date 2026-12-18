@@ -16,7 +16,10 @@
     # The release this machine was first installed with. Do not bump it casually.
     system.stateVersion = "26.05";
 
-    time.timeZone = lib.mkDefault "UTC";
+    # The time zone is /etc/localtime, set by the installer and changed in
+    # Settings (Date & time) through timedated: NixOS would lock it if set
+    # here. Without one, the clock shows UTC.
+    time.timeZone = null;
     i18n.defaultLocale = lib.mkDefault "en_US.UTF-8";
 
     # Brasa, not NixOS, in the boot menu, os-release and the login screen. The
@@ -52,6 +55,19 @@
       pulse.enable = true;
     };
     security.rtkit.enable = true;
+
+    # Swap in compressed memory: big games and shader compiling can outgrow
+    # the RAM; zram squeezes the least-used pages instead of failing.
+    zramSwap.enable = true;
+
+    # Printing: printers on the network (and most USB ones) work without
+    # drivers (IPP Everywhere, found through Avahi); apps' print dialogs list them.
+    services.printing.enable = true;
+
+    # Firmware updates for the motherboard, drives and accessories (LVFS).
+    # Checked only when asked (Settings > Updates, or fwupdmgr), not on a timer.
+    services.fwupd.enable = true;
+    systemd.timers.fwupd-refresh.wantedBy = lib.mkForce [ ];
 
     environment.systemPackages = with pkgs; [ git rsync htop pciutils usbutils ];
   };

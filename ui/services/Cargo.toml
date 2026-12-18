@@ -10,6 +10,8 @@ version.workspace = true
 # players (MPRIS). Runs on the tokio runtime iced already uses.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "time", "process", "sync", "macros"] }
+# fwupd's list of firmware updates (fwupdmgr --json).
+serde_json = "1"
 futures = "0.3"
 tracing = "0.1"
 # Argument types for calls to the notification server (zbus uses serde).

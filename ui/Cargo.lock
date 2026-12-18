@@ -566,6 +566,7 @@ dependencies = [
  "futures",
  "kindling",
  "serde",
+ "serde_json",
  "sha-crypt",
  "tokio",
  "tracing",

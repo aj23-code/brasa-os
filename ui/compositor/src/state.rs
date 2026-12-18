@@ -4,7 +4,7 @@ use std::{ffi::OsString, sync::Arc, time::Duration};
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
+    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
     delegate_layer_shell, delegate_output, delegate_pointer_constraints, delegate_pointer_gestures,
     delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_seat, delegate_shm,
     delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration,
@@ -46,6 +46,7 @@ use smithay::{
         selection::{
             data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
             primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState},
+            wlr_data_control::{DataControlHandler, DataControlState},
             SelectionHandler,
         },
         shell::{
@@ -104,6 +105,9 @@ pub struct Brasa {
     pub seat_state: SeatState<Brasa>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    /// Clipboard managers (wlr-data-control): the clipboard history
+    /// (cliphist) watches what is copied and can put an old entry back.
+    pub data_control_state: DataControlState,
     pub presentation_state: PresentationState,
     pub viewporter_state: ViewporterState,
     pub fractional_scale_state: FractionalScaleManagerState,
@@ -182,6 +186,8 @@ impl Brasa {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        // Any app may use it, as with screen capture (no sandbox filter yet).
+        let data_control_state = DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
         let presentation_state = PresentationState::new::<Self>(&dh, clock.id() as u32);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -240,6 +246,7 @@ impl Brasa {
             seat_state,
             data_device_state,
             primary_selection_state,
+            data_control_state,
             presentation_state,
             viewporter_state,
             fractional_scale_state,
@@ -722,6 +729,12 @@ impl ClientDndGrabHandler for Brasa {
 
 impl ServerDndGrabHandler for Brasa {}
 
+impl DataControlHandler for Brasa {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.data_control_state
+    }
+}
+
 impl PrimarySelectionHandler for Brasa {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
         &self.primary_selection_state
@@ -866,6 +879,7 @@ delegate_layer_shell!(Brasa);
 delegate_seat!(Brasa);
 delegate_data_device!(Brasa);
 delegate_primary_selection!(Brasa);
+delegate_data_control!(Brasa);
 delegate_output!(Brasa);
 delegate_presentation!(Brasa);
 delegate_viewporter!(Brasa);
