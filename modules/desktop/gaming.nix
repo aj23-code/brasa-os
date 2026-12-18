@@ -112,7 +112,19 @@ in
         "steam-run"
       ];
 
-    environment.systemPackages = with pkgs; [ mangohud vulkan-tools ];
+    environment.systemPackages = with pkgs; [
+      mangohud
+      vulkan-tools
+      # Steam keeps its name (Valve's trademark) with Brasa's icon; LACT
+      # under a plain name. Credited in CREDITS.md.
+      (callPackage ../../pkgs/brasa-app-entries.nix { } {
+        id = "gaming";
+        entries = [
+          { src = "${steam-unwrapped}/share/applications/steam.desktop"; icon = "brasa-steam"; }
+          { src = "${lact}/share/applications/io.github.ilya_zlobintsev.LACT.desktop"; name = "GPU Control"; icon = "brasa-gpu"; }
+        ];
+      })
+    ];
   }
   (lib.mkIf cfg.gameMode.enable {
     brasa.loginSessions = [ { name = "Game mode"; command = "brasa-game-mode"; } ];

@@ -6,7 +6,7 @@ Blaze is the Brasa desktop with gaming switched on (`brasa.gaming.enable`).
 
 - **ntsync:** the kernel's Windows-style synchronisation, which Wine and Proton 10 and later use for faster, smoother Windows games (loaded at boot, open to every user).
 - **Xbox wireless adapter:** xone (and Xbox controllers over USB). It needs Microsoft's adapter firmware, the only unfree package besides Steam.
-- **Graphics card control:** LACT (fan curves, power limit, clocks, undervolting), with AMD's overdrive switched on so the limits can move.
+- **Graphics card control:** GPU Control (LACT: fan curves, power limit, clocks, undervolting), with AMD's overdrive switched on so the limits can move.
 - **Other launchers** (Heroic for Epic and GOG, Lutris) install from the Store.
 
 ## High refresh, VRR and HDR

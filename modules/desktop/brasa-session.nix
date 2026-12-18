@@ -12,6 +12,7 @@
 { config, lib, pkgs, brasaPkgs, ... }:
 let
   cfg = config.brasa;
+  appEntries = pkgs.callPackage ../../pkgs/brasa-app-entries.nix { };
   # The login screen: Brasa's compositor in kiosk mode showing brasa-greeter,
   # in the session's theme and wallpaper.
   greeter = pkgs.writeShellScript "brasa-greeter-session" ''
@@ -163,14 +164,27 @@ in
       pkgs.cosmic-store # apps from Flathub (below)
       # COSMIC's Files, Store and Terminal under Brasa's own icons: their app entries
       # again, pointing at the icons brasa-ui installs, taking precedence.
-      (lib.hiPrio (pkgs.runCommand "brasa-app-entries" { } ''
-        mkdir -p $out/share/applications
-        sed 's/^Icon=.*/Icon=brasa-files/' ${pkgs.cosmic-files}/share/applications/com.system76.CosmicFiles.desktop > $out/share/applications/com.system76.CosmicFiles.desktop
-        sed 's/^Icon=.*/Icon=brasa-store/' ${pkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop > $out/share/applications/com.system76.CosmicStore.desktop
-        sed 's/^Icon=.*/Icon=brasa-terminal/' ${pkgs.cosmic-term}/share/applications/com.system76.CosmicTerm.desktop > $out/share/applications/com.system76.CosmicTerm.desktop
-        # CUPS's web page ("Manage Printing") stays out of the app menu: Settings > Printers does its job.
-        sed 's/^\[Desktop Entry\]$/[Desktop Entry]\nNoDisplay=true/' ${pkgs.cups}/share/applications/cups.desktop > $out/share/applications/cups.desktop
-      ''))
+      # Other projects' apps under plain names and Brasa's icons (credited
+      # in CREDITS.md), and tools that don't belong in the app menu hidden.
+      (appEntries {
+        id = "desktop";
+        entries = [
+          { src = "${pkgs.cosmic-files}/share/applications/com.system76.CosmicFiles.desktop"; name = "Files"; icon = "brasa-files"; }
+          { src = "${pkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop"; name = "Store"; icon = "brasa-store"; }
+          { src = "${pkgs.cosmic-term}/share/applications/com.system76.CosmicTerm.desktop"; name = "Terminal"; icon = "brasa-terminal"; }
+          { src = "${pkgs.cosmic-edit}/share/applications/com.system76.CosmicEdit.desktop"; name = "Text Editor"; icon = "brasa-editor"; }
+          { src = "${pkgs.cosmic-player}/share/applications/com.system76.CosmicPlayer.desktop"; name = "Media Player"; icon = "brasa-player"; }
+          { src = "${pkgs.mission-center}/share/applications/io.missioncenter.MissionCenter.desktop"; name = "System Monitor"; icon = "brasa-monitor"; }
+          # Firefox keeps its name (Mozilla's trademark) with Brasa's icon.
+          { src = "${config.programs.firefox.package}/share/applications/firefox.desktop"; icon = "brasa-browser"; }
+          # CUPS's web page ("Manage Printing"): Settings > Printers does its job.
+          { src = "${pkgs.cups}/share/applications/cups.desktop"; hide = true; }
+          # Command-line and setup tools.
+          { src = "${pkgs.htop}/share/applications/htop.desktop"; hide = true; }
+          { src = "${pkgs.libsForQt5.qt5ct}/share/applications/qt5ct.desktop"; hide = true; }
+          { src = "${pkgs.qt6Packages.qt6ct}/share/applications/qt6ct.desktop"; hide = true; }
+        ];
+      })
       pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
       pkgs.hicolor-icon-theme
       # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.

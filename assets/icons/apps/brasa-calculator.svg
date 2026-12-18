@@ -19,8 +19,8 @@
   <rect x="42" y="33" width="44" height="16" rx="4" fill="url(#ember)"/>
   <circle cx="46" cy="64" r="5" fill="#F59F00"/>
   <circle cx="64" cy="64" r="5" fill="#F59F00"/>
-  <circle cx="46" cy="80" r="5" fill="#EE7A08"/>
-  <circle cx="64" cy="80" r="5" fill="#EE7A08"/>
+  <circle cx="46" cy="80" r="5" fill="#E8590C"/>
+  <circle cx="64" cy="80" r="5" fill="#E8590C"/>
   <circle cx="46" cy="94" r="5" fill="#E8590C"/>
   <circle cx="64" cy="94" r="5" fill="#E8590C"/>
   <path d="M82.00 70.00 L88.93 74.00 L88.93 90.00 L82.00 94.00 L75.07 90.00 L75.07 74.00 Z" fill="url(#ember)"/>

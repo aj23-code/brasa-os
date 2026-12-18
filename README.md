@@ -81,4 +81,4 @@ More in [Working on Brasa](docs/development.md).
 
 ## License
 
-Brasa's source code is [MIT licensed](LICENSE). The Brasa name, edition names, logo and boot artwork aren't covered by it and remain all rights reserved (see [BRANDING.md](assets/BRANDING.md)). Third-party pieces keep their own licenses: Phosphor icons (MIT), Inter and Space Grotesk (OFL), and every NixOS package its own.
+Brasa's source code is [MIT licensed](LICENSE). The Brasa name, edition names, logo and boot artwork aren't covered by it and remain all rights reserved (see [BRANDING.md](assets/BRANDING.md)). Apps and projects Brasa includes or builds on keep their own licenses; they're credited in [CREDITS.md](CREDITS.md).

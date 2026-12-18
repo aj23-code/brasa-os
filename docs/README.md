@@ -6,6 +6,7 @@
 - [Gaming](gaming.md): Blaze's gaming pieces, VRR and HDR, game mode for Spark
 - [Installing and booting](installing.md): manual install, boot menu, SSH
 - [Privacy](privacy.md): what a Brasa machine contacts
+- [Credits](../CREDITS.md): the apps and projects Brasa includes or builds on
 - [Working on Brasa](development.md): repo layout, building, the test VM
 
 Plans and ideas:
