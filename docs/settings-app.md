@@ -50,7 +50,7 @@ They currently try `systemsettings` first, then the interim tool.
 - Colours come from Kindling's tokens. No decorative outlines. Keep visual changes
   narrow (change only what was asked). One status menu per icon. Gaming waits.
 - Use Brasa's own stack (Kindling, iced), not GNOME or KDE components.
-- Commit only when asked, as `git -c user.name="Alec" -c user.email=...` with the
+- Commit only when asked, with the
   co-author trailer. Don't push. Downloading files needs explicit permission. Adding
   crates through cargo has been fine.
 
