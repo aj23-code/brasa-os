@@ -257,47 +257,61 @@ impl Brasa {
         for window in windows.iter().rev() {
             let Some(loc) = self.space.element_location(window) else { continue };
             let geo = window.geometry();
-            // The window's own surfaces (and popups).
             let render_origin = loc - geo.loc;
-            if let Some((s, p)) = window.surface_under(pos - render_origin.to_f64(), WindowSurfaceType::ALL) {
+            let local = pos - render_origin.to_f64();
+            let titlebar = shell::has_titlebar(window);
+            let top = if titlebar { TITLEBAR_HEIGHT } else { 0 };
+            // The window as it looks: its geometry (inside any shadow the app
+            // draws) and the title bar above it.
+            let (x0, y0) = (loc.x as f64, (loc.y - top) as f64);
+            let (x1, y1) = ((loc.x + geo.size.w) as f64, (loc.y + geo.size.h) as f64);
+            let inside = pos.x >= x0 && pos.x < x1 && pos.y >= y0 && pos.y < y1;
+            // Its menus first: they may reach past its edges.
+            if let Some((s, p)) = window.surface_under(local, WindowSurfaceType::POPUP) {
                 return Under::Surface(s, (p + render_origin).to_f64());
+            }
+            if inside {
+                if let Some((s, p)) = window.surface_under(local, WindowSurfaceType::ALL) {
+                    return Under::Surface(s, (p + render_origin).to_f64());
+                }
             }
             if shell::is_fullscreen(window) {
                 continue;
             }
             // Its title bar.
-            let titlebar = shell::has_titlebar(window);
             if titlebar {
                 let bar = smithay::utils::Rectangle::new(Point::from((loc.x, loc.y - TITLEBAR_HEIGHT)), smithay::utils::Size::from((geo.size.w, TITLEBAR_HEIGHT)));
                 if bar.to_f64().contains(pos) {
                     return Under::TitleBar((*window).clone(), pos - bar.loc.to_f64());
                 }
             }
-            // Its edges, for resizing, when the compositor knows its shape.
-            let shaped = titlebar || window.bbox().size == geo.size;
-            if shaped && !shell::is_maximized(window) && self.config.mode == ShellMode::Desktop {
-                let top = if titlebar { TITLEBAR_HEIGHT } else { 0 };
-                let (x0, y0) = (loc.x as f64, (loc.y - top) as f64);
-                let (x1, y1) = ((loc.x + geo.size.w) as f64, (loc.y + geo.size.h) as f64);
+            // A band just outside its edges, for resizing: every window, also
+            // those drawing their own title bar and shadow (COSMIC's apps
+            // leave resizing to the compositor), which the band then covers.
+            if !shell::is_maximized(window) && self.config.mode == ShellMode::Desktop {
                 let e = EDGE as f64;
-                if pos.x >= x0 - e && pos.x <= x1 + e && pos.y >= y0 - e && pos.y <= y1 + e {
+                if !inside && pos.x >= x0 - e && pos.x <= x1 + e && pos.y >= y0 - e && pos.y <= y1 + e {
                     let mut edges = ResizeEdge::empty();
-                    if pos.x < x0 + 2.0 {
+                    if pos.x < x0 {
                         edges |= ResizeEdge::LEFT;
                     }
-                    if pos.x > x1 - 2.0 {
+                    if pos.x >= x1 {
                         edges |= ResizeEdge::RIGHT;
                     }
-                    if pos.y < y0 + 2.0 {
+                    if pos.y < y0 {
                         edges |= ResizeEdge::TOP;
                     }
-                    if pos.y > y1 - 2.0 {
+                    if pos.y >= y1 {
                         edges |= ResizeEdge::BOTTOM;
                     }
                     if !edges.is_empty() {
                         return Under::Edge((*window).clone(), edges);
                     }
                 }
+            }
+            // The rest of its shadow.
+            if let Some((s, p)) = window.surface_under(local, WindowSurfaceType::ALL) {
+                return Under::Surface(s, (p + render_origin).to_f64());
             }
         }
         if let Some(hit) = layer_hit(Layer::Bottom).or_else(|| layer_hit(Layer::Background)) {

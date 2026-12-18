@@ -115,12 +115,12 @@ in
     environment.systemPackages = with pkgs; [
       mangohud
       vulkan-tools
-      # Steam keeps its name (Valve's trademark) with Brasa's icon; LACT
-      # under a plain name. Credited in CREDITS.md.
+      # LACT under a plain name, with Brasa's icon (credited in CREDITS.md).
+      # Steam keeps its own name and icon: it's proprietary, so it's left as
+      # Valve made it.
       (callPackage ../../pkgs/brasa-app-entries.nix { } {
         id = "gaming";
         entries = [
-          { src = "${steam-unwrapped}/share/applications/steam.desktop"; icon = "brasa-steam"; }
           { src = "${lact}/share/applications/io.github.ilya_zlobintsev.LACT.desktop"; name = "GPU Control"; icon = "brasa-gpu"; }
         ];
       })

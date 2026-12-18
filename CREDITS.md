@@ -10,7 +10,8 @@ them unchanged, except where noted.
 ## Apps Brasa includes
 
 Brasa shows some of these under plain names, with icons drawn for Brasa
-(`assets/icons/apps`) so they follow the accent colour. The apps themselves
+(`assets/icons/apps`) so they follow the accent colour; Steam, which is
+proprietary, keeps its own name and icon. The apps themselves
 are not changed, and their names, logos and trademarks belong to their owners.
 
 | Shown as | App | By | Licence |

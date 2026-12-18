@@ -239,11 +239,12 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
     let go = k::icon_button(look, ButtonKind::Primary, Icon::ArrowRight, card.on_submit.clone())
         .on_press_maybe((!card.busy && !card.password.is_empty()).then(|| card.on_submit.clone()));
     let entry = row![field, go].spacing(space::SM).align_y(Alignment::Center);
-    // Only when there is something to say (checking, or what went wrong);
-    // the line keeps its place so the card doesn't jump.
+    // Only when there is something to say (checking, or what went wrong),
+    // just under the card in white like the clock. The line keeps its place
+    // so nothing jumps, and being outside the card it leaves no gap in it.
     let note: Element<'a, M> = match (card.note, card.busy) {
-        (Some(note), _) => kindling::styled(note, type_scale::FOOTNOTE).color(p.text.on_glass).into(),
-        (None, true) => kindling::styled("Checking…", type_scale::FOOTNOTE).color(p.text.on_glass).into(),
+        (Some(note), _) => kindling::styled(note, type_scale::FOOTNOTE).color(white).into(),
+        (None, true) => kindling::styled("Checking…", type_scale::FOOTNOTE).color(white).into(),
         (None, false) => Space::new().height(type_scale::FOOTNOTE.line_height).into(),
     };
     let inner = column![
@@ -251,7 +252,6 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
         kindling::styled(card.name, type_scale::HEADLINE).font(name_font),
         Space::new().height(space::XS),
         entry,
-        note,
     ]
     .spacing(space::SM)
     .align_x(Alignment::Center);
@@ -267,7 +267,7 @@ pub fn screen<'a, M: Clone + 'a>(look: Look, wallpaper: Option<&image::Handle>, 
     if let Some(above) = card.above {
         middle = middle.push(above).push(Space::new().height(space::MD));
     }
-    middle = middle.push(glass);
+    middle = middle.push(glass).push(Space::new().height(space::SM)).push(note);
     if let Some(below) = card.below {
         middle = middle.push(Space::new().height(space::MD)).push(below);
     }

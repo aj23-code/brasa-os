@@ -97,6 +97,9 @@ def main(args):
             pointer(s, x1, y1, 0)
             time.sleep(0.05)
             pointer(s, x1, y1, 1)
+            # QEMU hands a press over with the next position it sees: wait, so
+            # the press lands where it was made.
+            time.sleep(0.15)
             for step in range(1, 11):
                 pointer(s, x1 + (x2 - x1) * step // 10, y1 + (y2 - y1) * step // 10, 1)
                 time.sleep(0.03)

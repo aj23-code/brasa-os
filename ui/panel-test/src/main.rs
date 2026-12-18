@@ -411,8 +411,9 @@ fn main() -> Result<(), iced_layershell::Error> {
         let parts = match state.part {
             Part::Bar => {
                 let mut subs = vec![tick, iced::Subscription::run(service_updates), iced::Subscription::run(bluetooth_agent)];
-                // Escape backs out of a prompt while the bar has the keyboard.
-                if state.prompt.is_some() {
+                // Escape backs out of a prompt, or closes the open menu, while
+                // the bar has the keyboard.
+                if state.prompt.is_some() || state.dropdown.is_some() {
                     // Raw: the focused password field captures Escape itself.
                     subs.push(iced::event::listen_raw(escape));
                 }
@@ -1060,9 +1061,11 @@ fn resize_bar(panel: &Panel) -> Task<Message> {
     Task::done(Message::SizeChange((0, (height * scale).round() as u32)))
 }
 
-/// The bar takes the keyboard only while the password prompt is open.
+/// The bar takes the keyboard while one of its menus is open (so Escape
+/// closes it, as in the app menu) or the password prompt is.
 fn keyboard(panel: &Panel) -> Task<Message> {
-    let mode = if panel.prompt.is_some() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
+    let open = panel.prompt.is_some() || panel.dropdown.is_some();
+    let mode = if open { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
     Task::done(Message::KeyboardInteractivityChange(mode))
 }
 
