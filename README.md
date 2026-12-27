@@ -24,14 +24,14 @@ One OS, one installer: pick an edition when you install, or switch later.
 |---|---|---|
 | **Blaze** | Gaming and everyday use | Steam, Proton, Gamescope, GameMode, MangoHud, VRR, ntsync, Xbox adapter, GPU control (LACT) |
 | **Forge** | Development | Developer tools |
-| **Spark** | Handhelds and the TV *(later)* | A controller-first game mode |
+| **Spark** | Handheld gaming PCs such as the ROG Ally and ROG Ally X *(later)* | A controller-first game mode |
 
 All editions share the same desktop. Blaze and Forge can both be on one PC.
 
 ## What's inside
 
 - **Its own desktop.** A Wayland compositor built on [Smithay](https://github.com/Smithay/smithay), with a menu bar, a glass dock, an app menu, notifications, and login and lock screens. Windows animate on spring physics, and panels have real-time blurred glass.
-- **Kindling.** Brasa's UI library on [iced](https://iced.rs), shared by every Brasa app: dark and light themes, accent colours, and sizes for desk, handheld and TV. Every colour pairing is checked for contrast in the build.
+- **Kindling.** Brasa's UI library on [iced](https://iced.rs), shared by every Brasa app: dark and light themes, accent colours, and sizes for desktop and handheld screens. Every colour pairing is checked for contrast in the build.
 - **Brasa Settings.** Network, Bluetooth, sound, displays, appearance, screen lock, power, users, keyboard and mouse, printers, date and time, default apps and updates.
 - **Everyday pieces.** Screenshots (Print), clipboard history (Super+V), night light, printing, firmware updates, Flatpak apps from Flathub, and every language's fonts plus emoji.
 - **Updates you can undo.** Each update is built alongside the running system. Hold Space at boot to go back to an earlier version.

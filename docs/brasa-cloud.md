@@ -1,20 +1,21 @@
 # Brasa account and cloud (idea, not started)
 
-Talked through with the user on 2026-12-17, to be picked up as its own piece of
-work. Nothing here is built yet.
+An idea for later, to be picked up as its own piece of work. Nothing here is
+built yet.
 
 ## The idea
 
-An account like an Apple ID, but self-hosted on the user's own Unraid server: it
+An account like an Apple ID, but self-hosted on your own server (a NAS such as
+Unraid, or a VPS) instead of a company's cloud: it
 says who you are, and behind it each person gets their own storage and data
 (which devices are on the account, syncing, and more). It ties Brasa devices
 together (Blaze, Forge, Spark, phones) the way Apple's devices work together.
 
 Builds on an earlier direction in the README: the **save store**, an optional
-server program deployable on Unraid, another NAS or a VPS (without it, saves stay
-on the device; Unraid itself stays Unraid and isn't part of this repo). The
-account service below would grow out of it, keeping the same rule: optional,
-and runnable anywhere, not only on Unraid.
+server program deployable on a NAS or a VPS (without it, saves stay on the
+device; the server's own operating system isn't part of this repo). The account
+service below would grow out of it, keeping the same rule: optional, and
+runnable anywhere.
 
 ## Decided so far
 
@@ -26,13 +27,13 @@ and runnable anywhere, not only on Unraid.
   account's. The Brasa password is checked against the server when it can be
   reached, and against a copy cached securely after the last successful online
   login when it can't. Logging in never depends on the server being up.
-- **Hosted on the user's Unraid**, not a third-party cloud.
+- **Self-hosted**, not a third-party cloud.
 
 ## Leaning
 
 - **Identity server: Kanidm over authentik.** Kanidm is one Rust program with
   its own database (authentik needs PostgreSQL and Redis as well), much lighter
-  on Unraid, and it comes with a PAM/NSS client that does the
+  on a home server, and it comes with a PAM/NSS client that does the
   either-password login and offline caching. Brasa itself should only speak
   standard OpenID Connect, so either server (or another) works.
 - **Reaching devices anywhere: Headscale** (self-hosted Tailscale coordination
@@ -42,14 +43,14 @@ and runnable anywhere, not only on Unraid.
 
 ## Sketch
 
-On the Unraid server (containers):
+On the server (containers):
 
 | Piece | Does | Use or build |
 |---|---|---|
 | Kanidm (or authentik) | The account: sign-in, two-factor, family members | Use |
 | Headscale | Private network between the account's devices | Use |
 | Brasa account service | Devices and their keys, sync state, settings, saves, "where is my device" | Build (Rust) |
-| Storage | Each person's files on an Unraid share | Thin layer of our own, or an existing file-sync server |
+| Storage | Each person's files on the server's storage | Thin layer of our own, or an existing file-sync server |
 | Photos | Photo library | Immich (signs in through the identity server) |
 
 On each Brasa device:
@@ -74,8 +75,8 @@ On each Brasa device:
   linking.
 - Encryption at rest on the server (the server can't read the data, like
   Apple's Advanced Data Protection) versus being able to recover lost keys.
-- Off-site backup of the Unraid server, since the account becomes where
+- Off-site backup of the server, since the account becomes where
   everything lives.
-- Just the user's own devices, or family accounts too.
+- One person's devices, or family accounts too.
 - Phones: speak KDE Connect's protocol (works with an existing, mature Android
   app, under Brasa's own name and design) or a protocol of our own.

@@ -39,7 +39,7 @@ tools/vnc-input.py        clicks, scrolls and types in the test VM over VNC (`to
 pkgs/grub-theme-brasa.nix builds the ISO's GRUB theme
 ui/                       Rust workspace for Brasa's own UI (iced 0.14)
 ui/kindling/              Kindling, the shared UI library: colour and glass tokens (dark + light), type scale,
-                          spacing, radii, size modes (desk, handheld, couch), icons and motion, all tested;
+                          spacing, radii, size modes (desk, handheld, and a large one, `couch`, in the code), icons and motion, all tested;
                           widgets, logo
 ui/kindling/icons/phosphor/  vendored Phosphor icons (MIT, LICENSE inside): regular, bold, fill
 ui/installer/             the Brasa installer: screens, disk probing, install plans, alongside safety checks (tested)
@@ -73,7 +73,7 @@ Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel gra
 
 Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
 
-There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or Attic on the home server) can come once releases go to machines beyond the developer's. Installed PCs still update by updating nixpkgs themselves (`modules/desktop/updates.nix`); moving them to follow releases is still to do.
+There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or a self-hosted Attic) can come later. Installed PCs still update by updating nixpkgs themselves (`modules/desktop/updates.nix`); moving them to follow releases is still to do.
 
 ## Check the configuration
 

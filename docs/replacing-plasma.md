@@ -50,8 +50,8 @@ in favour of Brasa's compositor and Kindling shell on Blaze and Forge. Written
 5. **Remove Plasma** from `modules/desktop/` once the Plasma-free VM is usable day to
    day. Blaze keeps Plasma until gaming works on our compositor (see "Games" below).
    Then the privacy pass (including what checking Flathub for updates sends).
-   **Done 2026-12-15, Blaze included:** the user chose to remove Plasma
-   everywhere now and fix what comes up rather than wait. `modules/desktop/session.nix`
+   **Done 2026-12-15, Blaze included:** Plasma was removed
+   everywhere at once and fix what comes up rather than wait. `modules/desktop/session.nix`
    (Plasma, SDDM, the first-login wallpaper setter) is gone, the `brasa.session`
    switch with it, and the Brasa session is every machine's desktop, with its
    bar, dock and notifications as session defaults (they were set only in the

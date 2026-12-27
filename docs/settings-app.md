@@ -21,7 +21,7 @@ Entry points to switch over once Settings exists: the `SETTINGS`, `NETWORK_SETTI
 `SOUND_SETTINGS` and `BLUETOOTH_SETTINGS` constants in `ui/panel-test/src/main.rs`.
 They currently try `systemsettings` first, then the interim tool.
 
-## Suggested shape (to confirm with the user)
+## Suggested shape
 
 - A new crate, `ui/settings` (binary `brasa-settings`), as an iced window app in the
   Kindling style: a sidebar of pages and a content area. It works in both dark and
@@ -40,7 +40,7 @@ They currently try `systemsettings` first, then the interim tool.
   5. Later: users, keyboard and mouse, default apps, updates, power, About.
 - Page names need to be Brasa's own (never Apple's or KDE's).
 
-## Rules that carry over (from the user)
+## Rules that carry over
 
 - Test only in the VM (`./vm.sh`). Never write to physical disks or touch files
   outside this repo.
