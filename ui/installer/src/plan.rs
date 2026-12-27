@@ -378,7 +378,7 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
     steps.push(Step::new(
         "Installing Brasa (downloading packages)",
         "nixos-install",
-        &["--flake", "path:/mnt/etc/brasa#local", "--no-root-passwd", "--no-channel-copy"],
+        &["--flake", "/mnt/etc/brasa#local", "--no-root-passwd", "--no-channel-copy"],
     ));
     // The time zone, as a link timedated (Settings > Date & time) can change.
     steps.push(Step::new("Setting the time zone", "ln", &["-sfn", &format!("/etc/zoneinfo/{}", c.timezone), "/mnt/etc/localtime"]));
