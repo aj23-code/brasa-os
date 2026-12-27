@@ -63,7 +63,7 @@ let
     rm -f "$state/flake.lock.before"
     [ -f "$src/flake.lock" ] && cp "$src/flake.lock" "$state/flake.lock.before"
     sed -i "s|github:$repo/$current\"|github:$repo/$latest\"|" "$src/flake.nix"
-    if nix flake lock --flake "path:$src" && nixos-rebuild boot --flake "path:$src#local"; then
+    if nix flake lock "path:$src" && nixos-rebuild boot --flake "path:$src#local"; then
       say restart "Restart to start Brasa $latest."
     else
       restore
