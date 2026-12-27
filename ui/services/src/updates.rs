@@ -1,8 +1,10 @@
 //! System and firmware updates, for Settings > Updates.
 //!
-//! The system: brasa-update.service (modules/desktop/updates.nix) updates
-//! the pinned sources and builds the new version for the next restart,
-//! writing its progress to /var/lib/brasa-update/status. Firmware: fwupd,
+//! The system: brasa-update.service (modules/desktop/updates.nix) moves the
+//! PC to Brasa's newest release and builds it for the next restart, writing
+//! its progress to /var/lib/brasa-update/status and the newest release's
+//! notes to /var/lib/brasa-update/latest.json. The release this PC runs is
+//! the one its flake names (/etc/brasa/flake.nix). Firmware: fwupd,
 //! through fwupdmgr (which asks polkit, and so Brasa's admin prompt, when
 //! it needs to).
 
@@ -11,6 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::util;
 
 const STATUS: &str = "/var/lib/brasa-update/status";
+const LATEST: &str = "/var/lib/brasa-update/latest.json";
+const PC_FLAKE: &str = "/etc/brasa/flake.nix";
 const UNIT: &str = "brasa-update.service";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,10 +58,47 @@ pub fn status() -> Status {
     std::fs::read_to_string(STATUS).map(|t| parse(&t)).unwrap_or(Status { state: State::Never, when: None })
 }
 
-/// Whether this computer can update itself (it was installed by the
-/// installer, which leaves the source in /etc/brasa).
+/// The release a PC's flake names: `inputs.brasa.url = "github:OWNER/REPO/TAG";`.
+pub fn release_in(flake: &str) -> Option<String> {
+    flake.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("inputs.brasa.url")?.trim_start().strip_prefix('=')?.trim();
+        let url = rest.strip_prefix("\"github:")?.split('"').next()?;
+        let mut parts = url.split('/');
+        let (_owner, _repo, tag) = (parts.next()?, parts.next()?, parts.next()?);
+        (!tag.is_empty() && parts.next().is_none()).then(|| tag.to_string())
+    })
+}
+
+/// The Brasa release this computer runs, if it follows releases (it was
+/// installed by the Brasa installer).
+pub fn release() -> Option<String> {
+    std::fs::read_to_string(PC_FLAKE).ok().as_deref().and_then(release_in)
+}
+
+/// Whether this computer can update itself.
 pub fn available() -> bool {
-    std::path::Path::new("/etc/brasa/hosts/local").is_dir()
+    release().is_some()
+}
+
+/// The newest release, as the last check found it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Latest {
+    pub tag: String,
+    pub title: String,
+    /// The release notes (Markdown, shown as plain text).
+    pub notes: String,
+    pub page: String,
+}
+
+pub fn parse_latest(text: &str) -> Option<Latest> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let tag = get("tag");
+    (!tag.is_empty()).then(|| Latest { tag, title: get("title"), notes: get("notes"), page: get("page") })
+}
+
+pub fn latest() -> Option<Latest> {
+    std::fs::read_to_string(LATEST).ok().as_deref().and_then(parse_latest)
 }
 
 /// Start an update in the background (administrators without a password).
@@ -138,6 +179,18 @@ pub async fn firmware_install() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_release() {
+        let flake = "{\n  inputs.brasa.url = \"github:aj23-code/brasa-os/2026.12.27\";\n  outputs = x: x;\n}\n";
+        assert_eq!(release_in(flake).as_deref(), Some("2026.12.27"));
+        assert_eq!(release_in("  inputs.brasa.url = \"path:/etc/brasa/source\";"), None);
+        assert_eq!(release_in("no flake here"), None);
+        let latest = parse_latest(r#"{"tag":"2026.12.28","title":"Brasa 2026.12.28","notes":"Fixes.","page":"https://example.com/r"}"#).unwrap();
+        assert_eq!(latest.tag, "2026.12.28");
+        assert_eq!(latest.notes, "Fixes.");
+        assert!(parse_latest(r#"{"tag":null}"#).is_none());
+    }
 
     #[test]
     fn reads_the_status_file() {

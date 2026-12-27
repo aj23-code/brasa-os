@@ -1,7 +1,7 @@
 # The Brasa installer ISO: a small live system that boots straight into the
 # installer, full screen on the cage kiosk compositor. No desktop, no Plasma.
 # Build: ./nix.sh build 'path:.#nixosConfigurations.installer.config.system.build.isoImage'
-{ config, lib, pkgs, modulesPath, brasaPkgs, brasaSource, ... }:
+{ config, lib, pkgs, modulesPath, brasaPkgs, brasaSource, brasaRepository, ... }:
 let
   brasaGrubTheme = pkgs.callPackage ../../pkgs/grub-theme-brasa.nix { };
 in
@@ -27,7 +27,11 @@ in
 
   # The installer only writes to disks when this marker exists (see ui/installer/src/run.rs).
   environment.etc."brasa-installer".text = "This system is the Brasa installer.\n";
-  # The Brasa source the new system is built from (copied to /etc/brasa on the target).
+  # Where the newest release is looked up: a new PC runs it and follows
+  # Brasa's releases from then on (its /etc/brasa flake names the release).
+  environment.etc."brasa-repository".text = brasaRepository;
+  # The ISO's own Brasa, for the automated VM tests (brasa.autoinstall),
+  # which install it instead of a release.
   environment.etc."brasa-source".source = brasaSource;
 
   hardware.graphics.enable = true;
@@ -45,6 +49,8 @@ in
   environment.systemPackages = with pkgs; [
     brasaPkgs.brasa-ui
     cryptsetup
+    curl
+    jq
     dosfstools
     e2fsprogs
     ntfs3g

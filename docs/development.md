@@ -73,7 +73,24 @@ Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel gra
 
 Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
 
-There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or a self-hosted Attic) can come later. Installed PCs still update by updating nixpkgs themselves (`modules/desktop/updates.nix`); moving them to follow releases is still to do.
+There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or a self-hosted Attic) can come later. ### How installed PCs follow releases
+
+An installed PC's `/etc/brasa` is its own small flake, written by the installer:
+
+```nix
+{
+  inputs.brasa.url = "github:aj23-code/brasa-os/2026.12.27";   # the release it runs
+  outputs = { brasa, ... }: {
+    nixosConfigurations.local = brasa.lib.mkSystem {
+      modules = [ ./configuration.nix ./hardware.nix brasa.nixosModules.amd ];
+    };
+  };
+}
+```
+
+`configuration.nix` is the PC's settings (hostname, user, editions, language, keyboard) and `hardware.nix` comes from `nixos-generate-config`. Brasa's flake provides `lib.mkSystem` (the desktop OS plus the PC's modules) and `nixosModules.amd`; the release's own `flake.lock` decides nixpkgs, so a PC runs exactly what CI built and tested. The repository is named once, `brasaRepository` in `flake.nix`.
+
+`brasa-update.service` (`modules/desktop/updates.nix`, started from Settings > Updates) asks the GitHub API for the newest release, saves its notes to `/var/lib/brasa-update/latest.json`, and if it's newer rewrites the `inputs.brasa.url` line, relocks and runs `nixos-rebuild boot`; on failure it puts `flake.nix` and `flake.lock` back. The installer looks up the newest release during the install (`/etc/brasa-repository` on the ISO). The automated VM test installs (`brasa.autoinstall`) use the ISO's own copy instead (`inputs.brasa.url = "path:/etc/brasa/source"`), so what's being tested needn't be released; such a PC doesn't follow releases. A developer can point a PC at any branch or commit the same way and run `nixos-rebuild` by hand.
 
 ## Check the configuration
 

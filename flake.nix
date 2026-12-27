@@ -1,5 +1,5 @@
 {
-  description = "Brasa: a personal gaming OS family on NixOS";
+  description = "Brasa: a gaming OS family on NixOS";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -26,7 +26,11 @@
         ];
       };
 
-      specialArgs = { brasaPkgs = self.packages.${system}; inherit brasaSource; };
+      # Where Brasa's releases are published (GitHub owner/name). Installed PCs
+      # follow its releases (modules/desktop/updates.nix).
+      brasaRepository = "aj23-code/brasa-os";
+
+      specialArgs = { brasaPkgs = self.packages.${system}; inherit brasaSource brasaRepository; };
 
       # A Brasa desktop machine: the shared desktop OS plus its host file.
       mkHost = host: lib.nixosSystem {
@@ -34,6 +38,19 @@
         modules = [ ./modules/desktop ./hosts/${host} ];
       };
     in {
+      # For installed PCs. Each keeps its own small flake in /etc/brasa that
+      # takes one Brasa release as its input (written by the installer):
+      #   inputs.brasa.url = "github:aj23-code/brasa-os/2026.12.27";
+      #   nixosConfigurations.local = brasa.lib.mkSystem {
+      #     modules = [ ./configuration.nix ./hardware.nix brasa.nixosModules.amd ];
+      #   };
+      # The release decides everything else, nixpkgs included (its flake.lock).
+      lib.mkSystem = { modules }: lib.nixosSystem {
+        inherit system specialArgs;
+        modules = [ ./modules/desktop ] ++ modules;
+      };
+      nixosModules.amd = ./modules/hardware/amd.nix;
+
       # What ./cargo.sh builds the ui/ workspace with: the Rust toolchain plus the
       # system libraries the compositor links (udev, libinput, libseat, GBM, DRM).
       devShells.${system}.default = pkgs.mkShell {
@@ -68,9 +85,6 @@
           inherit system specialArgs;
           modules = [ ./hosts/installer { boot.kernelParams = [ "brasa.autoinstall=encrypt" ]; } ];
         };
-      }
-      # A PC installed by the Brasa installer builds itself from hosts/local,
-      # which the installer writes into its copy of this repo at /etc/brasa.
-      // lib.optionalAttrs (builtins.pathExists ./hosts/local) { local = mkHost "local"; };
+      };
     };
 }

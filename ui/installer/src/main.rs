@@ -337,6 +337,9 @@ impl Installer {
             keyboard: KEYBOARDS[self.keyboard].1.to_string(),
             gpus: self.hardware.gpus.clone(),
             wifi: self.wifi_used,
+            // The automated VM tests install the ISO's own Brasa (it may not be
+            // released yet); everyone else gets the newest release.
+            source: if autoinstall_requested().is_some() { plan::Source::Local } else { plan::Source::Release },
         })
     }
 

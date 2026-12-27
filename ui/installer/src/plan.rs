@@ -4,8 +4,23 @@
 
 use crate::probe::{human, Disk, FreeSpace, Gpu, Partition, GIB};
 
-/// Where the Brasa source sits on the installer ISO; copied to /etc/brasa.
+/// Where the Brasa source sits on the installer ISO (used by the automated
+/// VM tests, which install the ISO's own Brasa rather than a release).
 pub const SOURCE: &str = "/etc/brasa-source";
+/// The GitHub repository (owner/name) Brasa's releases come from, on the ISO.
+pub const REPOSITORY_FILE: &str = "/etc/brasa-repository";
+/// Stands for the release in the PC's flake until the newest is looked up.
+const RELEASE: &str = "@RELEASE@";
+
+/// Which Brasa the new PC runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// The newest release on GitHub, which it then follows (Settings > Updates).
+    Release,
+    /// The ISO's own copy (the automated VM tests: what's being tested may
+    /// not be released yet). Such a PC doesn't follow releases.
+    Local,
+}
 const ROOT_LABEL: &str = "brasa-root";
 const BOOT_LABEL: &str = "brasa-boot";
 const ESP_TYPE: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
@@ -50,6 +65,7 @@ pub struct Choices {
     pub gpus: Vec<Gpu>,
     /// Joined a Wi-Fi network in the installer: copy it to the new system.
     pub wifi: bool,
+    pub source: Source,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,14 +167,34 @@ fn boot_layout(target: &Target) -> Result<Boot, String> {
     }
 }
 
-/// The NixOS host file written to /etc/brasa/hosts/local/default.nix.
-fn host_config(c: &Choices, boot: &Boot) -> String {
-    let mut imports = vec!["./hardware.nix".to_string()];
+/// The PC's own flake, /etc/brasa/flake.nix: the Brasa it runs (a release,
+/// filled in during the install, or the ISO's copy) and its modules.
+fn pc_flake(c: &Choices) -> String {
+    let url = match c.source {
+        Source::Release => format!("github:{{repository}}/{RELEASE}"),
+        Source::Local => "path:/etc/brasa/source".to_string(),
+    };
+    let mut modules = vec!["./configuration.nix", "./hardware.nix"];
     if c.gpus.contains(&Gpu::Amd) {
-        imports.push("../../modules/hardware/amd.nix".into());
+        modules.push("brasa.nixosModules.amd");
     }
-    let mut s = String::from("# Written by the Brasa installer. Change editions in Settings, or edit here and rebuild.\n{ ... }:\n{\n");
-    s.push_str(&format!("  imports = [ {} ];\n\n", imports.join(" ")));
+    let mut s = String::from("# This PC's Brasa, written by the Brasa installer.\n");
+    match c.source {
+        Source::Release => s.push_str("# The release it runs: Settings > Updates moves it to the newest one.\n"),
+        Source::Local => s.push_str("# Built from a copy of Brasa (a test install): it doesn't follow releases.\n"),
+    }
+    s.push_str("# This PC's own settings are in configuration.nix.\n{\n");
+    s.push_str(&format!("  inputs.brasa.url = \"{url}\";\n\n"));
+    s.push_str("  outputs = { brasa, ... }: {\n");
+    s.push_str("    nixosConfigurations.local = brasa.lib.mkSystem {\n");
+    s.push_str(&format!("      modules = [ {} ];\n", modules.join(" ")));
+    s.push_str("    };\n  };\n}\n");
+    s
+}
+
+/// This PC's settings, /etc/brasa/configuration.nix.
+fn configuration(c: &Choices, boot: &Boot) -> String {
+    let mut s = String::from("# This PC's settings, written by the Brasa installer. Change editions in Settings, or edit here and rebuild.\n{ ... }:\n{\n");
     s.push_str(&format!("  networking.hostName = \"{}\";\n", c.hostname));
     s.push_str(&format!("  brasa.user = \"{}\";\n", c.username));
     s.push_str(&format!("  brasa.gaming.enable = {};\n", c.gaming));
@@ -305,30 +341,44 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
         }
     }
 
-    // 5. Configuration: the Brasa source plus this machine's host file.
-    // The source on the ISO is a link into its read-only store: copy the files
-    // themselves (-L), as ordinary writable files.
-    let contents = format!("{SOURCE}/.");
-    steps.push(Step::new("Copying Brasa", "mkdir", &["-p", "/mnt/etc/brasa"]));
-    steps.push(Step::new("Copying Brasa", "cp", &["-rL", "--no-preserve=mode,ownership", &contents, "/mnt/etc/brasa"]));
+    // 5. Configuration: this PC's own flake (the Brasa it runs) and settings.
+    steps.push(Step::new("Writing this PC's settings", "mkdir", &["-p", "/mnt/etc/brasa"]));
+    if c.source == Source::Local {
+        // The ISO's copy is a link into its read-only store: copy the files
+        // themselves (-L), as ordinary writable files. The flake names it as
+        // /etc/brasa/source, so the installer's own system gets that path too.
+        let contents = format!("{SOURCE}/.");
+        steps.push(Step::new("Copying Brasa", "mkdir", &["-p", "/mnt/etc/brasa/source", "/etc/brasa"]));
+        steps.push(Step::new("Copying Brasa", "cp", &["-rL", "--no-preserve=mode,ownership", &contents, "/mnt/etc/brasa/source"]));
+        steps.push(Step::new("Copying Brasa", "ln", &["-sfn", "/mnt/etc/brasa/source", "/etc/brasa/source"]));
+    }
     if c.wifi {
         // So the installed system is online on first start, on the same network.
         steps.push(Step::new("Saving your Wi-Fi network", "mkdir", &["-p", "/mnt/etc/NetworkManager/system-connections"]));
         steps.push(Step::new("Saving your Wi-Fi network", "install", &["-m", "600", crate::net::KEYFILE, "/mnt/etc/NetworkManager/system-connections/"]));
     }
-    steps.push(Step::new("Writing this PC's settings", "mkdir", &["-p", "/mnt/etc/brasa/hosts/local"]));
-    steps.push(Step::new("Writing this PC's settings", "tee", &["/mnt/etc/brasa/hosts/local/default.nix"]).input(host_config(c, &boot)));
+    steps.push(Step::new("Writing this PC's settings", "tee", &["/mnt/etc/brasa/flake.nix"]).input(pc_flake(c)));
+    if c.source == Source::Release {
+        // The newest release, from the repository named on the ISO.
+        let script = format!(
+            "repo=$(cat {REPOSITORY_FILE}) && \
+             tag=$(curl -fsSL --max-time 60 https://api.github.com/repos/$repo/releases/latest | jq -r '.tag_name // empty') && \
+             [ -n \"$tag\" ] && sed -i \"s|{{repository}}/{RELEASE}|$repo/$tag|\" /mnt/etc/brasa/flake.nix"
+        );
+        steps.push(Step::new("Finding the newest Brasa", "sh", &["-c", &script]));
+    }
+    steps.push(Step::new("Writing this PC's settings", "tee", &["/mnt/etc/brasa/configuration.nix"]).input(configuration(c, &boot)));
     steps.push(Step::new(
         "Detecting hardware",
         "sh",
-        &["-c", "nixos-generate-config --root /mnt --show-hardware-config > /mnt/etc/brasa/hosts/local/hardware.nix"],
+        &["-c", "nixos-generate-config --root /mnt --show-hardware-config > /mnt/etc/brasa/hardware.nix"],
     ));
 
     // 6. Install, set the password, tidy up.
     steps.push(Step::new(
         "Installing Brasa (downloading packages)",
         "nixos-install",
-        &["--flake", "/mnt/etc/brasa#local", "--no-root-passwd", "--no-channel-copy"],
+        &["--flake", "path:/mnt/etc/brasa#local", "--no-root-passwd", "--no-channel-copy"],
     ));
     // The time zone, as a link timedated (Settings > Date & time) can change.
     steps.push(Step::new("Setting the time zone", "ln", &["-sfn", &format!("/etc/zoneinfo/{}", c.timezone), "/mnt/etc/localtime"]));
@@ -370,6 +420,7 @@ mod tests {
             keyboard: "gb".into(),
             gpus: vec![Gpu::Amd],
             wifi: false,
+            source: Source::Release,
         }
     }
 
@@ -433,17 +484,38 @@ mod tests {
     }
 
     #[test]
-    fn host_file_carries_the_choices() {
+    fn settings_carry_the_choices() {
         let p = plan(&choices(Target::Erase { disk: disk(vec![]) })).unwrap();
-        let host = p.steps.iter().find(|s| s.program == "tee").unwrap().stdin.clone().unwrap();
-        assert!(host.contains("brasa.gaming.enable = true;"));
-        assert!(host.contains("brasa.dev.enable = false;"));
-        assert!(host.contains("brasa.user = \"alex\";"));
-        assert!(host.contains("modules/hardware/amd.nix"));
-        // The time zone is a link Settings can change, not part of the host file.
-        assert!(!host.contains("time.timeZone"));
+        let written = |name: &str| p.steps.iter().find(|s| s.program == "tee" && s.args[0].ends_with(name)).unwrap().stdin.clone().unwrap();
+        let settings = written("configuration.nix");
+        assert!(settings.contains("brasa.gaming.enable = true;"));
+        assert!(settings.contains("brasa.dev.enable = false;"));
+        assert!(settings.contains("brasa.user = \"alex\";"));
+        // The time zone is a link Settings can change, not part of the settings.
+        assert!(!settings.contains("time.timeZone"));
         let zone = p.steps.iter().find(|s| s.program == "ln").unwrap();
         assert_eq!(zone.args, ["-sfn", "/etc/zoneinfo/Europe/London", "/mnt/etc/localtime"]);
+        // The PC's flake follows a release, filled in by a later step, and
+        // brings AMD's drivers for an AMD graphics card.
+        let flake = written("flake.nix");
+        assert!(flake.contains("inputs.brasa.url = \"github:{repository}/@RELEASE@\";"));
+        assert!(flake.contains("brasa.nixosModules.amd"));
+        let tee = p.steps.iter().position(|s| s.args[0].ends_with("flake.nix")).unwrap();
+        let newest = p.steps.iter().position(|s| s.label == "Finding the newest Brasa").unwrap();
+        let install = p.steps.iter().position(|s| s.program == "nixos-install").unwrap();
+        assert!(tee < newest && newest < install);
+        assert!(p.steps[newest].args[1].contains("/etc/brasa-repository"));
+    }
+
+    #[test]
+    fn test_installs_use_the_isos_copy() {
+        let mut c = choices(Target::Erase { disk: disk(vec![]) });
+        c.source = Source::Local;
+        let p = plan(&c).unwrap();
+        let flake = p.steps.iter().find(|s| s.args.first().is_some_and(|a| a.ends_with("flake.nix"))).unwrap().stdin.clone().unwrap();
+        assert!(flake.contains("inputs.brasa.url = \"path:/etc/brasa/source\";"));
+        assert!(!p.steps.iter().any(|s| s.label == "Finding the newest Brasa"));
+        assert!(p.steps.iter().any(|s| s.program == "cp" && s.args.last().unwrap() == "/mnt/etc/brasa/source"));
     }
 
     #[test]

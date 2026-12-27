@@ -36,6 +36,10 @@ enum FirmwareState {
 
 pub struct Page {
     available: bool,
+    /// The release this computer runs.
+    release: Option<String>,
+    /// The newest release, from the last check.
+    latest: Option<updates::Latest>,
     status: updates::Status,
     problem: Option<String>,
     firmware: FirmwareState,
@@ -43,14 +47,31 @@ pub struct Page {
 
 impl Default for Page {
     fn default() -> Self {
-        Page { available: updates::available(), status: updates::status(), problem: None, firmware: FirmwareState::Unchecked }
+        Page { available: updates::available(), release: updates::release(), latest: updates::latest(), status: updates::status(), problem: None, firmware: FirmwareState::Unchecked }
     }
+}
+
+/// Release notes as plain lines: Markdown's markers taken off, and GitHub's
+/// own list of commits (after "## What's Changed" or "**Full Changelog**")
+/// left out.
+fn release_notes(md: &str) -> String {
+    md.lines()
+        .take_while(|l| !l.starts_with("## What's Changed") && !l.starts_with("**Full Changelog**"))
+        .map(|l| l.trim().trim_start_matches('#').trim().replace("**", ""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 impl Page {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.status = updates::status(),
+            Message::Tick => {
+                self.status = updates::status();
+                self.release = updates::release();
+                self.latest = updates::latest();
+            }
             Message::Update => {
                 self.problem = None;
                 // Shown straight away; the service writes the same soon after.
@@ -87,12 +108,24 @@ impl Page {
             _ if !self.available => ("This computer wasn't installed with the Brasa installer, so it can't update itself.".into(), None),
             State::Never => ("Not checked yet.".into(), Some(k::button(look, ButtonKind::Primary, "Check for updates", Message::Update).into())),
             State::Checking => ("Checking for updates…".into(), None),
-            State::Installing => ("Getting the update ready. You can keep using the computer.".into(), None),
+            State::Installing => (
+                match &self.latest {
+                    Some(l) => format!("Getting Brasa {} ready. You can keep using the computer.", l.tag),
+                    None => "Getting the update ready. You can keep using the computer.".into(),
+                },
+                None,
+            ),
             State::Current => (
                 format!("Brasa is up to date (checked {}).", when.unwrap_or_default()),
                 Some(k::button(look, ButtonKind::Secondary, "Check again", Message::Update).into()),
             ),
-            State::Restart => ("An update is ready. Restart to start it.".into(), Some(k::button(look, ButtonKind::Primary, "Restart", Message::Restart).into())),
+            State::Restart => (
+                match &self.latest {
+                    Some(l) => format!("Brasa {} is ready. Restart to start it.", l.tag),
+                    None => "An update is ready. Restart to start it.".into(),
+                },
+                Some(k::button(look, ButtonKind::Primary, "Restart", Message::Restart).into()),
+            ),
             State::Failed(why) => (why.clone(), Some(k::button(look, ButtonKind::Secondary, "Try again", Message::Update).into())),
         };
         let mut top = row![iced::widget::text(line).width(Length::Fill)].spacing(space::MD).align_y(Alignment::Center);
@@ -100,8 +133,19 @@ impl Page {
             top = top.push(a);
         }
         let mut card = column![ui::heading("Brasa"), top].spacing(space::SM);
+        if let Some(r) = &self.release {
+            card = card.push(ui::setting(look, "Version", iced::widget::text(r.clone())));
+        }
         if let Some(p) = &self.problem {
             card = card.push(ui::note(look, p.as_str()));
+        }
+        // What the newest release brings, once there's one to install or
+        // just installed.
+        if let Some(l) = &self.latest {
+            let newer = self.release.as_deref() != Some(l.tag.as_str());
+            if newer && matches!(self.status.state, State::Installing | State::Restart) && !l.notes.trim().is_empty() {
+                card = card.push(column![iced::widget::text(format!("What's new in {}", l.tag)), ui::note(look, release_notes(&l.notes))].spacing(space::XS));
+            }
         }
         card = card.push(ui::note(look, "Updates are built in the background and start at the next restart. The version before stays in the boot menu (hold Space while the computer starts) in case you need to go back."));
         ui::card(look, card).into()
