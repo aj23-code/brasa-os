@@ -1,0 +1,176 @@
+# Brasa's builds and releases.
+#
+#   Every push and pull request: Brasa's tests, and Blaze, the plain desktop
+#   (Forge's base) and the installer ISO build.
+#   Every push to main: the same, then a release, so changes to Brasa's own
+#   code reach installed PCs.
+#   Mondays: NixOS's latest packages (security fixes) are tried first; only
+#   if everything still builds and passes does the updated flake.lock go
+#   onto main and out as a release. If nothing changed, no release.
+#   By hand (Actions > Build > Run workflow): as on Mondays.
+#
+# Releases are tagged by date (2026.12.26, then 2026.12.26.2 the same day)
+# and carry brasa-installer.iso, which the README links through
+# releases/latest/download/. No binary cache yet: PCs compile Brasa's own
+# programs themselves when they update.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Mondays and by hand: the newest NixOS packages, passed on to the builds.
+  update:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.lock.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - id: lock
+        run: |
+          nix flake update
+          if git diff --quiet flake.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff flake.lock
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flake-lock
+          path: flake.lock
+
+  test:
+    needs: update
+    if: always() && needs.update.result != 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.update.result == 'success'
+        with:
+          name: flake-lock
+      - uses: cachix/install-nix-action@v31
+      - name: Brasa's tests
+        run: nix develop --command cargo test --manifest-path ui/Cargo.toml --workspace
+
+  build:
+    needs: update
+    if: always() && needs.update.result != 'failure'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: blaze
+            attr: nixosConfigurations.blaze.config.system.build.toplevel
+          - name: desktop
+            attr: nixosConfigurations.desktop.config.system.build.toplevel
+          - name: installer
+            attr: nixosConfigurations.installer.config.system.build.isoImage
+    name: build (${{ matrix.name }})
+    steps:
+      # A whole system is 7-10 GB; the runner's preinstalled toolchains
+      # (Android, .NET, Haskell, CodeQL) make room for it.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.update.result == 'success'
+        with:
+          name: flake-lock
+      - uses: cachix/install-nix-action@v31
+      - name: Build ${{ matrix.name }}
+        run: nix build ".#${{ matrix.attr }}" --print-build-logs --out-link result
+      - name: Keep the ISO
+        if: matrix.name == 'installer'
+        run: |
+          iso=$(ls result/iso/*.iso)
+          size=$(stat -L -c %s "$iso")
+          echo "ISO: $((size / 1024 / 1024)) MB"
+          # GitHub release files can be up to 2 GiB.
+          test "$size" -lt 2147483648
+          cp -L "$iso" brasa-installer.iso
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'installer'
+        with:
+          name: brasa-installer
+          path: brasa-installer.iso
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: [update, test, build]
+    # Pushes to main; Mondays and by hand only when NixOS had something new.
+    if: >-
+      always() && needs.test.result == 'success' && needs.build.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       needs.update.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The commit that was built; for a NixOS update, main (the lock is
+      # committed on top of it below).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.update.outputs.changed == 'true' && 'main' || github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: brasa-installer
+      - uses: actions/download-artifact@v4
+        if: needs.update.outputs.changed == 'true'
+        with:
+          name: flake-lock
+      - name: Put the NixOS update on main
+        if: needs.update.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Weekly NixOS update (security fixes)" flake.lock
+          git push origin HEAD:main
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(date -u +%Y.%m.%d)
+          n=1
+          while git rev-parse -q --verify "refs/tags/$tag" > /dev/null || gh release view "$tag" > /dev/null 2>&1; do
+            n=$((n + 1)); tag="$(date -u +%Y.%m.%d).$n"
+          done
+          if [ "${{ needs.update.outputs.changed }}" = "true" ]; then
+            why="NixOS's latest packages, with their security fixes."
+          else
+            why="Changes to Brasa."
+          fi
+          cat > notes.md <<NOTES
+          $why
+
+          Brasa is early: it has only run in a virtual machine so far. See the README before installing.
+
+          **New install:** download brasa-installer.iso and write it to a USB stick.
+          **Installed PCs:** Settings > Updates.
+          NOTES
+          gh release create "$tag" brasa-installer.iso \
+            --target "$(git rev-parse HEAD)" \
+            --title "Brasa $tag" \
+            --notes-file notes.md \
+            --generate-notes

@@ -45,11 +45,11 @@ All editions share the same desktop. Blaze and Forge can both be on one PC.
 
 ## Install
 
-There's no release yet. When there is, the installer will be on the [Releases page](https://github.com/aj23-code/brasa-os/releases):
+Each release is built and tested on GitHub (every change to Brasa, and NixOS's security fixes weekly), and the installer is on the [Releases page](https://github.com/aj23-code/brasa-os/releases):
 
 **[Download brasa-installer.iso](https://github.com/aj23-code/brasa-os/releases/latest/download/brasa-installer.iso)**
 
-Write it to a USB stick, boot from it and follow the installer. It downloads the system as it installs, so you'll need an internet connection. Blaze takes about 10 GB.
+Write it to a USB stick, boot from it and follow the installer. It downloads the system as it installs, so you'll need an internet connection, and it compiles Brasa's own programs on the PC, so the first install takes a while. Blaze takes about 10 GB.
 
 **Hardware:** AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics aren't supported yet.
 

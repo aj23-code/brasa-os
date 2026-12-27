@@ -63,6 +63,18 @@ deploy.sh, tools/         recomp deploy + Steam shortcut tool, carried over (to 
 ```
 Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics are out of scope for now.
 
+## Builds and releases
+
+`.github/workflows/build.yml` runs on GitHub:
+
+- **Every push and pull request:** Brasa's tests (`cargo test` in the dev shell), and Blaze, the plain desktop (Forge's base) and the installer ISO build, each on its own runner. A whole system is 7-10 GB; each runner first deletes preinstalled toolchains it doesn't need to make room.
+- **Every push to main:** the same, then a release.
+- **Mondays at 06:00 UTC** (and Actions > Build > Run workflow): `nix flake update` first, then the same tests and builds against NixOS's newest packages. Only if everything passes does the new `flake.lock` get committed to main (by github-actions) and released. If nixpkgs hadn't changed, nothing is released.
+
+Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
+
+There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or Attic on the home server) can come once releases go to machines beyond the developer's. Installed PCs still update by updating nixpkgs themselves (`modules/desktop/updates.nix`); moving them to follow releases is still to do.
+
 ## Check the configuration
 
 ```bash
