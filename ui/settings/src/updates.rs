@@ -69,12 +69,10 @@ fn release_notes(md: &str) -> String {
 impl Page {
     fn refresh(&mut self) {
         self.status = updates::status();
-        self.release = updates::release();
+        self.release = updates::running(&self.status);
         self.latest = updates::latest();
-        // Running the newest release already: an older "ready, restart" or
-        // "couldn't be built" is out of date.
-        let running_newest = matches!((&self.release, &self.latest), (Some(r), Some(l)) if *r == l.tag);
-        if running_newest && matches!(self.status.state, State::Restart | State::Failed(_)) {
+        // Restarted since the update was built: it's running now.
+        if self.status.state == State::Restart && updates::restarted_since(&self.status) {
             self.status.state = State::Current;
         }
     }

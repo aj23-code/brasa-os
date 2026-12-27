@@ -15,6 +15,8 @@ use crate::util;
 const STATUS: &str = "/var/lib/brasa-update/status";
 const LATEST: &str = "/var/lib/brasa-update/latest.json";
 const PC_FLAKE: &str = "/etc/brasa/flake.nix";
+/// The PC's flake as it was before the update being built (updates.nix).
+const BEFORE: &str = "/var/lib/brasa-update/flake.nix.before";
 const UNIT: &str = "brasa-update.service";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +75,33 @@ pub fn release_in(flake: &str) -> Option<String> {
 /// installed by the Brasa installer).
 pub fn release() -> Option<String> {
     std::fs::read_to_string(PC_FLAKE).ok().as_deref().and_then(release_in)
+}
+
+/// The release the computer is running now. While an update is being built,
+/// or is built and waiting for a restart, the PC's flake already names the
+/// new release; the one running is in the copy kept from before.
+pub fn running(status: &Status) -> Option<String> {
+    let pending = match status.state {
+        State::Installing => true,
+        State::Restart => !restarted_since(status),
+        _ => false,
+    };
+    if pending {
+        if let Some(r) = std::fs::read_to_string(BEFORE).ok().as_deref().and_then(release_in) {
+            return Some(r);
+        }
+    }
+    release()
+}
+
+/// Whether the computer has started since `status` was written (so a
+/// "restart to start it" has been done).
+pub fn restarted_since(status: &Status) -> bool {
+    let boot = std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime ")?.trim().parse::<u64>().ok()))
+        .map(|s| UNIX_EPOCH + Duration::from_secs(s));
+    matches!((status.when, boot), (Some(w), Some(b)) if w < b)
 }
 
 /// Whether this computer can update itself.
