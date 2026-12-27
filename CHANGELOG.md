@@ -5,6 +5,7 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **No releases for text-only changes** (the user's call): pushes and pull requests that only touch Markdown, `docs/` or `LICENSE` skip the build workflow.
 - **Docs made general:** Spark is described as Brasa for handheld gaming PCs such as the ROG Ally and ROG Ally X (no TV or docked use); Kindling's sizes as desktop and handheld; the cloud idea as self-hosted on your own server (a NAS such as Unraid, or a VPS) rather than one person's setup; and notes written about one person's choices are worded neutrally.
 - **Builds and releases on GitHub** (asked for by the user): `.github/workflows/build.yml` tests and builds Blaze, the plain desktop and the installer ISO on every push and pull request, releases every push to main, and on Mondays tries NixOS's newest packages, committing the updated `flake.lock` and releasing only if everything passes. Releases are dated tags with `brasa-installer.iso`. No binary cache for now (the user's call). The repo is on GitHub (`aj23-code/brasa-os`, branch `main`).
 - **Hardware support** stated as AMD Ryzen processors and AMD Radeon graphics in general (README, docs, comments), not one specific PC's parts.

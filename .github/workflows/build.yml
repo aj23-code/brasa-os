@@ -3,7 +3,7 @@
 #   Every push and pull request: Brasa's tests, and Blaze, the plain desktop
 #   (Forge's base) and the installer ISO build.
 #   Every push to main: the same, then a release, so changes to Brasa's own
-#   code reach installed PCs.
+#   code reach installed PCs. Pushes that only change text are skipped.
 #   Mondays: NixOS's latest packages (security fixes) are tried first; only
 #   if everything still builds and passes does the updated flake.lock go
 #   onto main and out as a release. If nothing changed, no release.
@@ -16,9 +16,19 @@
 name: Build
 
 on:
+  # Pushes and pull requests that only change text (Markdown, docs and their
+  # pictures, the licence) don't build or release.
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
