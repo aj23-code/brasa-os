@@ -172,7 +172,7 @@ fn boot_layout(target: &Target) -> Result<Boot, String> {
 fn pc_flake(c: &Choices) -> String {
     let url = match c.source {
         Source::Release => format!("github:{{repository}}/{RELEASE}"),
-        Source::Local => "path:/etc/brasa/source".to_string(),
+        Source::Local => "path:./source".to_string(),
     };
     let mut modules = vec!["./configuration.nix", "./hardware.nix"];
     if c.gpus.contains(&Gpu::Amd) {
@@ -345,12 +345,11 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
     steps.push(Step::new("Writing this PC's settings", "mkdir", &["-p", "/mnt/etc/brasa"]));
     if c.source == Source::Local {
         // The ISO's copy is a link into its read-only store: copy the files
-        // themselves (-L), as ordinary writable files. The flake names it as
-        // /etc/brasa/source, so the installer's own system gets that path too.
+        // themselves (-L), as ordinary writable files. The flake names it by
+        // a relative path (Nix won't take an input through a link).
         let contents = format!("{SOURCE}/.");
-        steps.push(Step::new("Copying Brasa", "mkdir", &["-p", "/mnt/etc/brasa/source", "/etc/brasa"]));
+        steps.push(Step::new("Copying Brasa", "mkdir", &["-p", "/mnt/etc/brasa/source"]));
         steps.push(Step::new("Copying Brasa", "cp", &["-rL", "--no-preserve=mode,ownership", &contents, "/mnt/etc/brasa/source"]));
-        steps.push(Step::new("Copying Brasa", "ln", &["-sfn", "/mnt/etc/brasa/source", "/etc/brasa/source"]));
     }
     if c.wifi {
         // So the installed system is online on first start, on the same network.
@@ -375,6 +374,14 @@ pub fn plan(c: &Choices) -> Result<Plan, String> {
     ));
 
     // 6. Install, set the password, tidy up.
+    // Lock the PC's flake first: nixos-install would otherwise write
+    // flake.lock between reading the flake and building it, and the two
+    // wouldn't match.
+    steps.push(Step::new(
+        "Installing Brasa (downloading packages)",
+        "nix",
+        &["--extra-experimental-features", "nix-command flakes", "flake", "lock", "path:/mnt/etc/brasa"],
+    ));
     steps.push(Step::new(
         "Installing Brasa (downloading packages)",
         "nixos-install",
@@ -504,6 +511,8 @@ mod tests {
         let newest = p.steps.iter().position(|s| s.label == "Finding the newest Brasa").unwrap();
         let install = p.steps.iter().position(|s| s.program == "nixos-install").unwrap();
         assert!(tee < newest && newest < install);
+        let lock = p.steps.iter().position(|s| s.args.contains(&"lock".to_string())).unwrap();
+        assert!(newest < lock && lock < install);
         assert!(p.steps[newest].args[1].contains("/etc/brasa-repository"));
     }
 
@@ -513,7 +522,7 @@ mod tests {
         c.source = Source::Local;
         let p = plan(&c).unwrap();
         let flake = p.steps.iter().find(|s| s.args.first().is_some_and(|a| a.ends_with("flake.nix"))).unwrap().stdin.clone().unwrap();
-        assert!(flake.contains("inputs.brasa.url = \"path:/etc/brasa/source\";"));
+        assert!(flake.contains("inputs.brasa.url = \"path:./source\";"));
         assert!(!p.steps.iter().any(|s| s.label == "Finding the newest Brasa"));
         assert!(p.steps.iter().any(|s| s.program == "cp" && s.args.last().unwrap() == "/mnt/etc/brasa/source"));
     }
