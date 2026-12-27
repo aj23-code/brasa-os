@@ -47,7 +47,9 @@ pub struct Page {
 
 impl Default for Page {
     fn default() -> Self {
-        Page { available: updates::available(), release: updates::release(), latest: updates::latest(), status: updates::status(), problem: None, firmware: FirmwareState::Unchecked }
+        let mut page = Page { available: updates::available(), release: None, latest: None, status: updates::status(), problem: None, firmware: FirmwareState::Unchecked };
+        page.refresh();
+        page
     }
 }
 
@@ -65,13 +67,21 @@ fn release_notes(md: &str) -> String {
 }
 
 impl Page {
+    fn refresh(&mut self) {
+        self.status = updates::status();
+        self.release = updates::release();
+        self.latest = updates::latest();
+        // Running the newest release already: an older "ready, restart" or
+        // "couldn't be built" is out of date.
+        let running_newest = matches!((&self.release, &self.latest), (Some(r), Some(l)) if *r == l.tag);
+        if running_newest && matches!(self.status.state, State::Restart | State::Failed(_)) {
+            self.status.state = State::Current;
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => {
-                self.status = updates::status();
-                self.release = updates::release();
-                self.latest = updates::latest();
-            }
+            Message::Tick => self.refresh(),
             Message::Update => {
                 self.problem = None;
                 // Shown straight away; the service writes the same soon after.
