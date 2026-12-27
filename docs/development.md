@@ -21,7 +21,7 @@ modules/desktop/          the Brasa desktop OS, shared by Blaze and Forge:
   ssh.nix                 optional key-only SSH (brasa.ssh.enable, off by default)
   gaming.nix              brasa.gaming.enable: Steam, Gamescope (HDR, VRR), GameMode, MangoHud; game mode (off, for Spark)
   dev.nix                 brasa.dev.enable: developer tools (starting set)
-modules/hardware/amd.nix  RDNA 4 / Ryzen: latest kernel, amdgpu in initrd, firmware, microcode
+modules/hardware/amd.nix  AMD Ryzen and Radeon: latest kernel, amdgpu in initrd, firmware, microcode
 modules/vm-test.nix       test VM only: VM sizing, test password, autologin, Kindling test panels
 hosts/desktop/            the plain desktop (no gaming, no dev tools): what the shell is designed and tested on
 hosts/blaze/              Blaze: desktop + gaming + AMD
@@ -61,7 +61,7 @@ cargo.sh                  runs cargo for ui/ in the container; build output in t
 vm.sh                     boots a test VM (plain desktop by default, BRASA_VM_HOST=blaze for Blaze) with VNC and screenshots
 deploy.sh, tools/         recomp deploy + Steam shortcut tool, carried over (to be retargeted at the launcher)
 ```
-Blaze targets the Ryzen 5 7600X, 32 GB DDR5, RX 9070 XT, 2 TB NVMe. NVIDIA is out of scope for now.
+Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics are out of scope for now.
 
 ## Check the configuration
 

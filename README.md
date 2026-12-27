@@ -51,7 +51,7 @@ There's no release yet. When there is, the installer will be on the [Releases pa
 
 Write it to a USB stick, boot from it and follow the installer. It downloads the system as it installs, so you'll need an internet connection. Blaze takes about 10 GB.
 
-**Hardware:** Blaze targets AMD Ryzen with a Radeon RX 9000-series graphics card. NVIDIA isn't supported yet.
+**Hardware:** AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics aren't supported yet.
 
 ## Documentation
 

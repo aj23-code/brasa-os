@@ -11,7 +11,7 @@ Blaze is the Brasa desktop with gaming switched on (`brasa.gaming.enable`).
 
 ## High refresh, VRR and HDR
 
-The OS provides a recent kernel and Mesa, which support all three on the RX 9070 XT. Brasa's compositor sets the refresh rate per screen (Settings > Displays) and turns VRR on while a full-screen window (a game) is on top; it has no HDR yet (see docs/replacing-plasma.md), so a game that needs HDR can run in Gamescope. Game mode's Gamescope flags (`--hdr-enabled --adaptive-sync`) are `brasa.gaming.gameMode.gamescopeArgs` in `modules/desktop/gaming.nix`. HDR in Proton games is per game (`PROTON_ENABLE_HDR=1`), and a mode needs a DisplayPort/HDMI link with enough bandwidth. None of this has been tested on the real monitor.
+The OS provides a recent kernel and Mesa, which support all three on AMD Radeon graphics. Brasa's compositor sets the refresh rate per screen (Settings > Displays) and turns VRR on while a full-screen window (a game) is on top; it has no HDR yet (see docs/replacing-plasma.md), so a game that needs HDR can run in Gamescope. Game mode's Gamescope flags (`--hdr-enabled --adaptive-sync`) are `brasa.gaming.gameMode.gamescopeArgs` in `modules/desktop/gaming.nix`. HDR in Proton games is per game (`PROTON_ENABLE_HDR=1`), and a mode needs a DisplayPort/HDMI link with enough bandwidth. None of this has been tested on the real monitor.
 
 ## Game mode (for Spark, off)
 

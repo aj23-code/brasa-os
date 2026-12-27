@@ -9,7 +9,7 @@ in
   imports = [ "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix" ];
 
   networking.hostName = "brasa-installer";
-  # The latest kernel, as on Blaze: new GPUs (RX 9070 XT) need it for a display,
+  # The latest kernel, as on Blaze: the newest AMD graphics need it for a display,
   # and it mounts the ext4 features current mkfs.ext4 turns on.
   boot.kernelPackages = pkgs.linuxPackages_latest;
   # ZFS (added by the NixOS installer base) doesn't build for the newest kernels,
