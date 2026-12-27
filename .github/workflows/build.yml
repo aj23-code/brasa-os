@@ -155,7 +155,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Weekly NixOS update (security fixes)" flake.lock
+          git commit -m "Weekly NixOS update: latest packages and security fixes" flake.lock
           git push origin HEAD:main
       - name: Release
         env:
@@ -166,21 +166,29 @@ jobs:
           while git rev-parse -q --verify "refs/tags/$tag" > /dev/null || gh release view "$tag" > /dev/null 2>&1; do
             n=$((n + 1)); tag="$(date -u +%Y.%m.%d).$n"
           done
-          if [ "${{ needs.update.outputs.changed }}" = "true" ]; then
-            why="NixOS's latest packages, with their security fixes."
+          # What changed since the last release: one line per commit.
+          prev=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" > /dev/null; then
+            changes=$(git log --no-merges --format='- %s' "$prev..HEAD")
           else
-            why="Changes to Brasa."
+            changes=$(git log --no-merges --format='- %s' -n 20)
           fi
-          cat > notes.md <<NOTES
-          $why
-
-          Brasa is early: it has only run in a virtual machine so far. See the README before installing.
-
-          **New install:** download brasa-installer.iso and write it to a USB stick.
-          **Installed PCs:** Settings > Updates.
-          NOTES
+          [ -n "$changes" ] || changes="- NixOS's latest packages."
+          {
+            echo "## Changes"
+            echo
+            echo "$changes"
+            echo
+            echo "Brasa is early: it has only run in a virtual machine so far. See the README before installing."
+            echo
+            echo "**New install:** download brasa-installer.iso and write it to a USB stick."
+            echo "**Installed PCs:** Settings > Updates."
+            if [ -n "$prev" ]; then
+              echo
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$prev...$tag"
+            fi
+          } > notes.md
           gh release create "$tag" brasa-installer.iso \
             --target "$(git rev-parse HEAD)" \
             --title "Brasa $tag" \
-            --notes-file notes.md \
-            --generate-notes
+            --notes-file notes.md

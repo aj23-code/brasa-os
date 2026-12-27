@@ -71,7 +71,7 @@ Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel gra
 - **Every push to main:** the same, then a release. Pushes and pull requests that only change text (any `.md` file, `docs/`, `LICENSE`) don't run at all, so they make no release.
 - **Mondays at 06:00 UTC** (and Actions > Build > Run workflow): `nix flake update` first, then the same tests and builds against NixOS's newest packages. Only if everything passes does the new `flake.lock` get committed to main (by github-actions) and released. If nixpkgs hadn't changed, nothing is released.
 
-Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
+Each release's notes list its changes: one line per commit since the previous release (a weekly NixOS update shows as "Weekly NixOS update: latest packages and security fixes"), which Settings > Updates also shows. Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
 
 There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or a self-hosted Attic) can come later. ### How installed PCs follow releases
 
