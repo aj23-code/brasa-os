@@ -5,11 +5,12 @@ built yet.
 
 ## The idea
 
-An account like an Apple ID, but self-hosted on your own server (a NAS such as
-Unraid, or a VPS) instead of a company's cloud: it
-says who you are, and behind it each person gets their own storage and data
-(which devices are on the account, syncing, and more). It ties Brasa devices
-together (Blaze, Forge, Spark, phones) the way Apple's devices work together.
+An optional account similar to an Apple ID, run as a self-hosted system rather
+than a company's cloud: whoever wants it runs the server side themselves, on a
+NAS, a home server or a VPS. The account says who you are, and behind it each
+person gets their own storage and data (which devices are on the account,
+syncing, and more). It ties Brasa devices together (Blaze, Forge, Spark,
+phones) the way Apple's devices work together.
 
 Builds on an earlier direction in the README: the **save store**, an optional
 server program deployable on a NAS or a VPS (without it, saves stay on the
@@ -33,7 +34,7 @@ runnable anywhere.
 
 - **Identity server: Kanidm over authentik.** Kanidm is one Rust program with
   its own database (authentik needs PostgreSQL and Redis as well), much lighter
-  on a home server, and it comes with a PAM/NSS client that does the
+  on a small server, and it comes with a PAM/NSS client that does the
   either-password login and offline caching. Brasa itself should only speak
   standard OpenID Connect, so either server (or another) works.
 - **Reaching devices anywhere: Headscale** (self-hosted Tailscale coordination
