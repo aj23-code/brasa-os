@@ -48,8 +48,8 @@ jobs:
     outputs:
       changed: ${{ steps.lock.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
       - id: lock
         run: |
           nix flake update
@@ -59,7 +59,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             git diff flake.lock
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flake-lock
           path: flake.lock
@@ -69,12 +69,12 @@ jobs:
     if: always() && needs.update.result != 'failure'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         if: needs.update.result == 'success'
         with:
           name: flake-lock
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: Brasa's tests
         run: nix develop --command cargo test --manifest-path ui/Cargo.toml --workspace
 
@@ -101,12 +101,12 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker image prune --all --force > /dev/null
           df -h /
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         if: needs.update.result == 'success'
         with:
           name: flake-lock
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       - name: Build ${{ matrix.name }}
         run: nix build ".#${{ matrix.attr }}" --print-build-logs --out-link result
       - name: Keep the ISO
@@ -118,7 +118,7 @@ jobs:
           # GitHub release files can be up to 2 GiB.
           test "$size" -lt 2147483648
           cp -L "$iso" brasa-installer.iso
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.name == 'installer'
         with:
           name: brasa-installer
@@ -139,14 +139,14 @@ jobs:
     steps:
       # The commit that was built; for a NixOS update, main (the lock is
       # committed on top of it below).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.update.outputs.changed == 'true' && 'main' || github.sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: brasa-installer
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.update.outputs.changed == 'true'
         with:
           name: flake-lock
