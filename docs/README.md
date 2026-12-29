@@ -1,5 +1,6 @@
 # Brasa documentation
 
+- [Using Brasa](using.md): installing apps and programs, where the configuration lives (`/etc/brasa`), updates and going back
 - [The desktop](desktop.md): compositor, shortcuts, login and lock, screenshots, clipboard, app theming
 - [Kindling](kindling.md): the UI library and the shell's panels
 - [Settings](settings.md): every Settings page

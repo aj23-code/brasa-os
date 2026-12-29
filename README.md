@@ -49,7 +49,7 @@ Each release is built and tested on GitHub (every change to Brasa, and NixOS's s
 
 **[Download brasa-installer.iso](https://github.com/aj23-code/brasa-os/releases/latest/download/brasa-installer.iso)**
 
-Write it to a USB stick, boot from it and follow the installer. It downloads the system as it installs, so you'll need an internet connection, and it compiles Brasa's own programs on the PC, so the first install takes a while. Blaze takes about 10 GB.
+Write it to a USB stick, boot from it and follow the installer. New to NixOS? Read [Using Brasa](docs/using.md) first. It downloads the system as it installs, so you'll need an internet connection, and it compiles Brasa's own programs on the PC, so the first install takes a while. Blaze takes about 10 GB.
 
 **Hardware:** AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics aren't supported yet.
 
@@ -57,6 +57,7 @@ Write it to a USB stick, boot from it and follow the installer. It downloads the
 
 | | |
 |---|---|
+| [Using Brasa](docs/using.md) | Installing apps and programs, where the configuration lives (`/etc/brasa`, not `/etc/nixos`), updates and going back; written for people new to NixOS |
 | [The desktop](docs/desktop.md) | Compositor, shortcuts, login and lock, screenshots, clipboard, app theming |
 | [Kindling](docs/kindling.md) | The UI library and the shell's panels: bar, dock, menus, notifications |
 | [Settings](docs/settings.md) | Every Settings page and how it works |

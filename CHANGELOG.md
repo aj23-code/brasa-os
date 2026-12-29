@@ -5,6 +5,8 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Downloaded Linux programs run** (asked for by the user): `programs.nix-ld` is on (`modules/desktop/base.nix`), so programs built for other Linux systems find a loader and NixOS's default set of common libraries. Documented in Using Brasa.
+- **New guide, Using Brasa** (`docs/using.md`, asked for by the user after the first install on real hardware): how NixOS differs for someone new to it, the Store for apps versus the configuration for everything else, where an installed PC's configuration lives (`/etc/brasa`, not `/etc/nixos`), adding a program and rebuilding (`sudo nixos-rebuild switch --flake /etc/brasa#local`), unfree software, trying a program with `nix shell`, and going back to an earlier version from the boot menu. Linked from the README.
 - **Small jobs from the Plasma list done** (asked for by the user):
   - *Notifications:* each one plays the sound theme's message sound (`pw-play`; the sound an app names, if it does), except low-priority ones, ones the app asks to keep quiet and while do not disturb is on. A new Settings page, Notifications, turns sounds off, and for each app that has sent a notification turns off its notifications, its popups or its sound (`[notifications]` in the settings file, read for each notification; the server remembers apps in `~/.local/state/brasa/notifying-apps`). The bar's "Notification settings" now opens it.
   - *Bluetooth:* older devices that want a PIN typed here, and keyboards that show a code to type here, get a field in the bar's Bluetooth menu; before, the pairing agent turned them down.

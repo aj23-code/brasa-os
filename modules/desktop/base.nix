@@ -72,6 +72,12 @@
     services.fwupd.enable = true;
     systemd.timers.fwupd-refresh.wantedBy = lib.mkForce [ ];
 
+    # Programs downloaded from websites (built for other Linux systems)
+    # look for their loader and libraries in the usual places, which NixOS
+    # doesn't have. nix-ld provides them, with NixOS's default set of
+    # common libraries.
+    programs.nix-ld.enable = true;
+
     environment.systemPackages = with pkgs; [ git rsync htop pciutils usbutils ];
   };
 }
