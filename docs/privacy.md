@@ -26,7 +26,7 @@ Flathub's list of apps; those and the rest it does are:
 |---|---|---|
 | Clock (systemd-timesyncd) | `*.nixos.pool.ntp.org` | The time has to be right (certificates, logs). Only the time is asked for |
 | Flathub (`brasa-flathub`, daily refresh, the Store) | `dl.flathub.org` | The app source. Sends nothing about the person; the Store also loads app pictures from it while browsing |
-| The Store (probably) | `raw.githubusercontent.com` | Seen once with the Store open; not yet pinned to one app |
+| The Store, browsing | `raw.githubusercontent.com` | Some apps' pictures, which their makers host on GitHub (Firefox's screenshots, for one). The Store fetches the pictures of the apps on its Explore page when it opens. Pinned down 2026-12-29: the Store was the only program that connected |
 | Local names (Avahi) | the local network only | Looks up printers and other machines' `.local` names. **Changed:** this computer announces its own name only when SSH is on (`brasa.ssh.enable`), the one thing that needs it |
 
 Not present: no NetworkManager connectivity check (NixOS sets none), no
@@ -83,11 +83,12 @@ VM.
 - **Firefox's search engine** stays Google, which Firefox also contacts
   ahead of any search. Another default (DuckDuckGo, say) would be one
   policy line if that changes.
+- **Safe Browsing** stays on (decided 2026-12-29): the harmful-site warnings
+  are worth it, and Google sees only shortened hashes of addresses that
+  match its lists, not the sites visited.
 
-## Decisions still open
+## Not decisions, but worth knowing
 
-- **Safe Browsing** could be turned off for no contact with Google at all,
-  at the cost of the harmful-site warnings.
 - **Steam** (Blaze) talks to Valve whenever it runs, as it must.
 - **Flatpak apps** each contact whatever they contact; Flathub's pages say
   what each app is allowed.

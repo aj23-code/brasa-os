@@ -55,9 +55,18 @@ fn main() -> Result<(), iced_layershell::Error> {
     }
 
     let mode = brasa_login::mode();
-    // Taller when there are people to choose between or a long reason.
-    let lines = (request.message.chars().count() / 48 + 1).min(5) as u32;
-    let height = 232 + lines * 20 + if people.len() > 1 { 48 } else { 0 };
+    // Sized to what it holds, top to bottom: padding, badge, title, the
+    // reason (taller when long), field, note and buttons, with the gaps
+    // between; a row of names when more than one person may approve.
+    // About 56 characters fit on a line of the reason.
+    let lines = request.message.chars().count().div_ceil(56).clamp(1, 5) as f32;
+    let control = Look::new(mode, kindling::SizeMode::Desk).control();
+    let mut height = 2.0 * space::XL + 56.0 + type_scale::HEADLINE.line_height + lines * type_scale::FOOTNOTE.line_height
+        + space::XS + control + type_scale::FOOTNOTE.line_height + control + 6.0 * space::SM + 4.0;
+    if people.len() > 1 {
+        height += control + space::SM;
+    }
+    let height = height.ceil() as u32;
     let settings = Settings {
         layer_settings: LayerShellSettings {
             anchor: Anchor::empty(),

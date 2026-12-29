@@ -14,6 +14,15 @@
 //! Clicking it runs its default action; its close button dismisses it for good.
 //! Do not disturb holds back every popup except critical ones; they still
 //! collect in the menu.
+//!
+//! Each notification plays a sound (`pw-play`, the sound theme's
+//! `message-new-instant`, or the sound the app names), except low-priority
+//! ones, ones the app asks to keep quiet, and while do not disturb is on.
+//! The `[notifications]` choices in the settings file turn sounds off, and
+//! per app (by desktop-file id, or name) turn off its notifications, its
+//! popups or its sound; they are read for each notification, so a change
+//! counts straight away. Every app that sends one is remembered in
+//! `$XDG_STATE_HOME/brasa/notifying-apps` ([`apps`]), for Settings to list.
 
 use std::{
     collections::HashMap,
@@ -91,6 +100,12 @@ pub struct Notification {
 }
 
 impl Notification {
+    /// Which app sent it, for the per-app choices: its desktop-file id, or
+    /// its name when it gives none.
+    pub fn key(&self) -> &str {
+        if self.desktop_entry.is_empty() { &self.app } else { &self.desktop_entry }
+    }
+
     pub fn has_default(&self) -> bool {
         self.actions.iter().any(|(k, _)| k == "default")
     }
@@ -117,6 +132,8 @@ struct Inner {
     /// Newest first.
     list: Vec<Notification>,
     quiet: bool,
+    /// Apps already written to the notifying-apps file.
+    known: std::collections::HashSet<String>,
 }
 
 struct Shared {
@@ -205,7 +222,7 @@ struct Server(Arc<Shared>);
 #[interface(name = "org.freedesktop.Notifications")]
 impl Server {
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["body", "actions", "persistence", "icon-static"]
+        vec!["body", "actions", "persistence", "icon-static", "sound"]
     }
 
     #[zbus(out_args("name", "vendor", "version", "spec_version"))]
@@ -227,7 +244,14 @@ impl Server {
         #[zbus(connection)] conn: &Connection,
     ) -> u32 {
         let mut n = build(app_name, app_icon, summary, body, actions, &hints, expire_timeout);
-        let show = {
+        let key = n.key().to_string();
+        let choices = config::load_from(&config::path()).0.notifications;
+        let app = choices.app(&key);
+        let new_app = !key.is_empty() && self.0.lock().known.insert(key.clone());
+        if new_app {
+            remember(&KnownApp { key, name: n.app.clone(), icon: n.icon.clone() });
+        }
+        let (show, sound) = {
             let mut inner = self.0.lock();
             n.id = if replaces_id != 0 {
                 replaces_id
@@ -236,15 +260,24 @@ impl Server {
                 inner.next_id = inner.next_id.checked_add(1).unwrap_or(1);
                 id
             };
-            let show = !inner.quiet || n.urgency == Urgency::Critical;
+            // Turned off for this app: dropped, though the app still gets an id.
+            if !app.allowed {
+                return n.id;
+            }
+            let heard = !inner.quiet || n.urgency == Urgency::Critical;
+            let show = heard && app.popups;
+            let sound = heard && choices.sounds && app.sound && n.urgency != Urgency::Low && !get_bool(&hints, "suppress-sound");
             inner.list.retain(|old| old.id != n.id);
             // A transient one held back by do not disturb is simply dropped.
             if show || !n.transient {
                 inner.list.insert(0, n.clone());
                 inner.list.truncate(KEEP);
             }
-            show
+            (show, sound)
         };
+        if sound {
+            play(&hints);
+        }
         let id = n.id;
         if show {
             let _ = self.0.events.unbounded_send(Event::Show(n));
@@ -316,7 +349,7 @@ impl Center {
 pub fn serve() -> impl Stream<Item = Event> + Send + 'static {
     futures::stream::once(async {
         let (tx, rx) = mpsc::unbounded();
-        let shared = Arc::new(Shared { inner: Mutex::new(Inner { next_id: 1, list: Vec::new(), quiet: false }), events: tx });
+        let shared = Arc::new(Shared { inner: Mutex::new(Inner { next_id: 1, list: Vec::new(), quiet: false, known: apps().into_iter().map(|a| a.key).collect() }), events: tx });
         let built = async {
             zbus::connection::Builder::session()?
                 .serve_at(PATH, Server(shared.clone()))?
@@ -335,6 +368,85 @@ pub fn serve() -> impl Stream<Item = Event> + Send + 'static {
         rx
     })
     .flatten()
+}
+
+/// An app that has sent a notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownApp {
+    /// Desktop-file id or name, as [`Notification::key`].
+    pub key: String,
+    pub name: String,
+    pub icon: String,
+}
+
+fn apps_file() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    base.join("brasa").join("notifying-apps")
+}
+
+/// Every app that has sent a notification, oldest first (one line each:
+/// key, name and icon, separated by tabs).
+pub fn apps() -> Vec<KnownApp> {
+    parse_apps(&std::fs::read_to_string(apps_file()).unwrap_or_default())
+}
+
+fn parse_apps(text: &str) -> Vec<KnownApp> {
+    let mut seen = std::collections::HashSet::new();
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            let key = f.next()?.trim().to_string();
+            let name = f.next().unwrap_or("").to_string();
+            let icon = f.next().unwrap_or("").to_string();
+            (!key.is_empty() && seen.insert(key.clone())).then_some(KnownApp { key, name, icon })
+        })
+        .collect()
+}
+
+fn remember(app: &KnownApp) {
+    use std::io::Write;
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let path = apps_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let line = format!("{}\t{}\t{}\n", clean(&app.key), clean(&app.name), clean(&app.icon));
+    if let Err(e) = std::fs::OpenOptions::new().create(true).append(true).open(&path).and_then(|mut f| f.write_all(line.as_bytes())) {
+        tracing::warn!("could not note {}: {e}", path.display());
+    }
+}
+
+/// The sound for a notification: the file the app gives, the theme sound it
+/// names, or the usual one.
+fn sound_file(hints: &HashMap<String, OwnedValue>) -> Option<std::path::PathBuf> {
+    let file = get_string(hints, "sound-file");
+    if !file.is_empty() && std::path::Path::new(&file).is_file() {
+        return Some(file.into());
+    }
+    let named = get_string(hints, "sound-name");
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let find = |name: &str| {
+        dirs.split(':').filter(|d| !d.is_empty()).find_map(|d| {
+            ["oga", "ogg", "wav"].iter().map(|ext| std::path::Path::new(d).join(format!("sounds/freedesktop/stereo/{name}.{ext}"))).find(|p| p.is_file())
+        })
+    };
+    (!named.is_empty()).then(|| find(&named)).flatten().or_else(|| find("message-new-instant"))
+}
+
+fn play(hints: &HashMap<String, OwnedValue>) {
+    let Some(file) = sound_file(hints) else { return };
+    match tokio::process::Command::new("pw-play").arg(&file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(e) => tracing::warn!("could not play {}: {e}", file.display()),
+    }
 }
 
 fn build(app: String, icon: String, summary: String, body: String, actions: Vec<String>, hints: &HashMap<String, OwnedValue>, expire_timeout: i32) -> Notification {
@@ -542,6 +654,15 @@ pub async fn clear() -> zbus::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_file_reads_back() {
+        let text = "org.example.Chat\tChat\tchat-icon\nnotify-send\tnotify-send\t\n\norg.example.Chat\tChat again\t\n";
+        let apps = parse_apps(text);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0], KnownApp { key: "org.example.Chat".into(), name: "Chat".into(), icon: "chat-icon".into() });
+        assert_eq!(apps[1].key, "notify-send");
+    }
 
     #[test]
     fn markup_becomes_plain_text() {

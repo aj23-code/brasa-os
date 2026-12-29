@@ -230,7 +230,8 @@ fn find_icon(name: &str) -> AppIcon {
     if as_path.is_absolute() && as_path.exists() {
         return classify(as_path.to_path_buf());
     }
-    const THEMES: [&str; 4] = ["breeze", "breeze-dark", "Adwaita", "hicolor"];
+    // Papirus first: the icon theme Brasa gives apps.
+    const THEMES: [&str; 5] = ["Papirus", "breeze", "breeze-dark", "Adwaita", "hicolor"];
     const SUBDIRS: [&str; 7] = ["apps/48", "scalable/apps", "apps/64", "48x48/apps", "64x64/apps", "128x128/apps", "256x256/apps"];
     for dir in data_dirs() {
         for theme in THEMES {

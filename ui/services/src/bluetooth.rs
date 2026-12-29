@@ -1,7 +1,7 @@
 //! Bluetooth through BlueZ: the adapter's power switch, paired devices,
 //! devices nearby while looking for them, and pairing. [`agent`] is the
-//! pairing agent: BlueZ asks it to confirm a code or show a passkey, and the
-//! bar shows the question.
+//! pairing agent: BlueZ asks it to confirm a code, show a passkey or take a
+//! PIN typed here, and the bar shows the question.
 
 use std::{
     collections::HashMap,
@@ -196,6 +196,20 @@ pub enum Ask {
     TypePasskey(u32),
     /// Type this PIN on the device; nothing to answer.
     TypePin(String),
+    /// Type the device's PIN here (older devices: often 0000 or 1234, or the
+    /// one in its manual); answer with [`Agent::enter`].
+    EnterPin,
+    /// Type the 6-digit passkey the device shows here; answer with
+    /// [`Agent::enter`].
+    EnterPasskey,
+}
+
+/// What the person answered.
+#[derive(Debug)]
+enum Reply {
+    Yes,
+    No,
+    Text(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,18 +236,38 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Answer the open question (`Ask::Confirm` or `Ask::Allow`).
+    /// Answer the open question (`Ask::Confirm` or `Ask::Allow`; no to any).
     pub fn answer(&self, yes: bool) {
+        self.reply(if yes { Reply::Yes } else { Reply::No });
+    }
+
+    /// Answer `Ask::EnterPin` or `Ask::EnterPasskey` with what was typed.
+    pub fn enter(&self, text: String) {
+        self.reply(Reply::Text(text));
+    }
+
+    fn reply(&self, reply: Reply) {
         if let Some(tx) = self.shared.pending.lock().unwrap().take() {
-            let _ = tx.send(yes);
+            let _ = tx.send(reply);
         }
         let _ = self.shared.events.unbounded_send(AgentEvent::Done);
     }
 }
 
+/// A PIN as BlueZ takes it: 1 to 16 letters or digits.
+pub fn valid_pin(pin: &str) -> bool {
+    (1..=16).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// A passkey: up to six digits.
+pub fn parse_passkey(text: &str) -> Option<u32> {
+    let t = text.trim();
+    (!t.is_empty() && t.len() <= 6 && t.chars().all(|c| c.is_ascii_digit())).then(|| t.parse().ok()).flatten()
+}
+
 #[derive(Debug)]
 struct Shared {
-    pending: Mutex<Option<oneshot::Sender<bool>>>,
+    pending: Mutex<Option<oneshot::Sender<Reply>>>,
     events: mpsc::UnboundedSender<AgentEvent>,
 }
 
@@ -254,14 +288,14 @@ impl AgentServer {
     }
 
     /// Show a question and wait for the answer (a minute at most).
-    async fn ask(&self, device: &ObjectPath<'_>, ask: Ask) -> Result<(), AgentError> {
+    async fn ask(&self, device: &ObjectPath<'_>, ask: Ask) -> Result<Reply, AgentError> {
         let (tx, rx) = oneshot::channel();
         // A newer question replaces an unanswered one, which is turned down.
         *self.0.pending.lock().unwrap() = Some(tx);
         self.tell(AgentEvent::Ask(Request { device: device.to_string(), name: device_name(device).await, ask }));
         match tokio::time::timeout(Duration::from_secs(60), rx).await {
-            Ok(Ok(true)) => Ok(()),
-            Ok(Ok(false)) => Err(AgentError::Rejected("turned down".into())),
+            Ok(Ok(Reply::No)) => Err(AgentError::Rejected("turned down".into())),
+            Ok(Ok(reply)) => Ok(reply),
             _ => {
                 self.tell(AgentEvent::Done);
                 Err(AgentError::Canceled("no answer".into()))
@@ -280,9 +314,12 @@ async fn device_name(device: &ObjectPath<'_>) -> String {
 impl AgentServer {
     async fn release(&self) {}
 
-    /// Old devices that want a PIN typed here: not supported yet.
-    async fn request_pin_code(&self, _device: ObjectPath<'_>) -> Result<String, AgentError> {
-        Err(AgentError::Rejected("PIN entry is not supported".into()))
+    /// Old devices that want a PIN typed here.
+    async fn request_pin_code(&self, device: ObjectPath<'_>) -> Result<String, AgentError> {
+        match self.ask(&device, Ask::EnterPin).await? {
+            Reply::Text(pin) if valid_pin(&pin) => Ok(pin),
+            _ => Err(AgentError::Rejected("no PIN".into())),
+        }
     }
 
     async fn display_pin_code(&self, device: ObjectPath<'_>, pincode: String) {
@@ -290,9 +327,12 @@ impl AgentServer {
         self.tell(AgentEvent::Ask(Request { device: device.to_string(), name, ask: Ask::TypePin(pincode) }));
     }
 
-    /// Devices that want a passkey typed here: not supported yet.
-    async fn request_passkey(&self, _device: ObjectPath<'_>) -> Result<u32, AgentError> {
-        Err(AgentError::Rejected("passkey entry is not supported".into()))
+    /// Devices that show a passkey to type here.
+    async fn request_passkey(&self, device: ObjectPath<'_>) -> Result<u32, AgentError> {
+        match self.ask(&device, Ask::EnterPasskey).await? {
+            Reply::Text(text) => parse_passkey(&text).ok_or_else(|| AgentError::Rejected("not a passkey".into())),
+            _ => Err(AgentError::Rejected("no passkey".into())),
+        }
     }
 
     async fn display_passkey(&self, device: ObjectPath<'_>, passkey: u32, _entered: u16) {
@@ -301,11 +341,11 @@ impl AgentServer {
     }
 
     async fn request_confirmation(&self, device: ObjectPath<'_>, passkey: u32) -> Result<(), AgentError> {
-        self.ask(&device, Ask::Confirm(passkey)).await
+        self.ask(&device, Ask::Confirm(passkey)).await.map(|_| ())
     }
 
     async fn request_authorization(&self, device: ObjectPath<'_>) -> Result<(), AgentError> {
-        self.ask(&device, Ask::Allow).await
+        self.ask(&device, Ask::Allow).await.map(|_| ())
     }
 
     /// A device asks to use a service. BlueZ only asks for devices that
@@ -401,5 +441,15 @@ mod tests {
         sort_nearby(&mut v);
         let names: Vec<&str> = v.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["near", "Also far", "far", "unknown"]);
+    }
+
+    #[test]
+    fn pins_and_passkeys() {
+        assert!(valid_pin("0000") && valid_pin("abc123"));
+        assert!(!valid_pin("") && !valid_pin("12 34") && !valid_pin("12345678901234567"));
+        assert_eq!(parse_passkey(" 012345 "), Some(12345));
+        assert_eq!(parse_passkey("1234567"), None);
+        assert_eq!(parse_passkey("12a"), None);
+        assert_eq!(parse_passkey(""), None);
     }
 }

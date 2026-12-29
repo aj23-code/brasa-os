@@ -1,12 +1,12 @@
 //! Brasa Settings: a window with a sidebar of pages, in Kindling's look.
 //!
-//! Usage: brasa-settings [network | bluetooth | sound | displays | appearance |
+//! Usage: brasa-settings [network | bluetooth | sound | notifications | displays | appearance |
 //!                        screen-lock | power | users | keyboard | printers | date-time | default-apps |
 //!                        updates | about]
 //!        (the page to open on; when Settings is already open it switches page)
 //!
 //! Pages appear in the sidebar once they work, in everyday-first order:
-//! network, Bluetooth, sound; displays, appearance; screen lock, power; users,
+//! network, Bluetooth, sound, notifications; displays, appearance; screen lock, power; users,
 //! keyboard and mouse, printers, date and time, default apps; updates, about (Bluetooth
 //! shows only on computers that have it).
 //!
@@ -26,6 +26,7 @@ mod default_apps;
 mod displays;
 mod input;
 mod lock;
+mod notifications;
 mod network;
 mod outputs;
 mod power;
@@ -49,6 +50,7 @@ enum PageId {
     Network,
     Bluetooth,
     Sound,
+    Notifications,
     Displays,
     Appearance,
     ScreenLock,
@@ -63,10 +65,11 @@ enum PageId {
 }
 
 impl PageId {
-    const ALL: [PageId; 14] = [
+    const ALL: [PageId; 15] = [
         PageId::Network,
         PageId::Bluetooth,
         PageId::Sound,
+        PageId::Notifications,
         PageId::Displays,
         PageId::Appearance,
         PageId::ScreenLock,
@@ -90,6 +93,7 @@ impl PageId {
             PageId::Network => "Network",
             PageId::Bluetooth => "Bluetooth",
             PageId::Sound => "Sound",
+            PageId::Notifications => "Notifications",
             PageId::Displays => "Displays",
             PageId::Appearance => "Appearance",
             PageId::ScreenLock => "Screen lock",
@@ -109,6 +113,7 @@ impl PageId {
             PageId::Network => Icon::Globe,
             PageId::Bluetooth => Icon::Bluetooth,
             PageId::Sound => Icon::SpeakerHigh,
+            PageId::Notifications => Icon::Notifications,
             PageId::Displays => Icon::Monitor,
             PageId::Appearance => Icon::Palette,
             PageId::ScreenLock => Icon::Lock,
@@ -128,6 +133,7 @@ impl PageId {
             "network" | "wifi" => Some(PageId::Network),
             "bluetooth" => Some(PageId::Bluetooth),
             "sound" => Some(PageId::Sound),
+            "notifications" => Some(PageId::Notifications),
             "displays" => Some(PageId::Displays),
             "appearance" => Some(PageId::Appearance),
             "screen-lock" | "lock" => Some(PageId::ScreenLock),
@@ -165,6 +171,7 @@ enum Message {
     Displays(displays::Message),
     Appearance(appearance::Message),
     Lock(lock::Message),
+    Notifications(notifications::Message),
     /// Check whether the look changed.
     Look,
 }
@@ -188,6 +195,7 @@ struct Settings {
     displays: displays::Page,
     appearance: appearance::Page,
     lock: lock::Page,
+    notifications: notifications::Page,
 }
 
 fn main() -> iced::Result {
@@ -195,7 +203,7 @@ fn main() -> iced::Result {
     let page = match &arg {
         None => PageId::Network,
         Some(arg) => PageId::from_arg(arg).unwrap_or_else(|| {
-            eprintln!("usage: brasa-settings [network | bluetooth | sound | displays | appearance | screen-lock | power | users | keyboard | printers | date-time | default-apps | updates | about]");
+            eprintln!("usage: brasa-settings [network | bluetooth | sound | notifications | displays | appearance | screen-lock | power | users | keyboard | printers | date-time | default-apps | updates | about]");
             std::process::exit(2);
         }),
     };
@@ -232,6 +240,7 @@ fn main() -> iced::Result {
                 displays: displays::Page::default(),
                 appearance: appearance::Page::load(),
                 lock: lock::Page::load(),
+                notifications: notifications::Page::load(),
             };
             (s, Task::done(Message::Go(page)))
         },
@@ -280,6 +289,8 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
                 PageId::Printers => tasks.push(s.printers.load().map(Message::Printers)),
                 // Apps installed since are listed.
                 PageId::DefaultApps => s.default_apps = default_apps::Page::load(),
+                // Apps that have notified since are listed.
+                PageId::Notifications => s.notifications = notifications::Page::load(),
                 _ => {}
             }
             return Task::batch(tasks);
@@ -322,6 +333,7 @@ fn update(s: &mut Settings, message: Message) -> Task<Message> {
             return Task::batch([task, Task::done(Message::Look)]);
         }
         Message::Lock(m) => s.lock.update(m),
+        Message::Notifications(m) => s.notifications.update(m),
         Message::Look => {
             if let Some(look) = s.follow.changed() {
                 s.look.theme = look.mode;
@@ -385,6 +397,7 @@ fn view(s: &Settings) -> Element<'_, Message> {
         PageId::Displays => column![s.displays.view(look).map(Message::Displays), s.night.view(look).map(Message::Night)].spacing(space::LG).into(),
         PageId::Appearance => s.appearance.view(look).map(Message::Appearance),
         PageId::ScreenLock => s.lock.view(look).map(Message::Lock),
+        PageId::Notifications => s.notifications.view(look).map(Message::Notifications),
     };
     let content = scrollable(container(container(page).max_width(720)).center_x(Length::Fill).padding([space::XL, space::XXL]))
         .width(Length::Fill)

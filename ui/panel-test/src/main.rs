@@ -58,6 +58,7 @@ enum Dropdown {
 const BAR_OPEN_HEIGHT: f32 = 600.0;
 /// The Wi-Fi password field, for focusing it.
 const PASSWORD_FIELD: &str = "wifi-password";
+const PIN_FIELD: &str = "bluetooth-pin";
 /// Notifications listed in the menu.
 const NOTES_SHOWN: usize = 3;
 
@@ -142,10 +143,12 @@ struct Panel {
     prompt: Option<Prompt>,
     joining: Option<(String, network::Network)>,
     join_failed: Option<String>,
-    /// Bluetooth pairing: the agent, its open question, the device being
-    /// paired (path) and the last one that failed (name).
+    /// Bluetooth pairing: the agent, its open question (and the PIN or
+    /// passkey being typed for it), the device being paired (path) and the
+    /// last one that failed (name).
     agent: Option<bluetooth::Agent>,
     question: Option<bluetooth::Request>,
+    pin: String,
     pairing: Option<String>,
     pair_failed: Option<String>,
     /// The power item waiting for "are you sure", and which ones logind allows
@@ -223,6 +226,9 @@ enum Message {
     /// Bluetooth: the pairing agent, answering it, pairing nearby device `.0`.
     Agent(bluetooth::AgentEvent),
     Answer(bool),
+    /// Typing a PIN or passkey the device asks for; sending it.
+    BtPin(String),
+    PinEnter,
     Pair(usize),
     Paired(String, bool),
     /// The Brasa menu's power items: ask first (or sleep at once), then do it.
@@ -243,6 +249,7 @@ enum Message {
 const NETWORK_SETTINGS: &[&str] = &["brasa-settings network", "systemsettings"];
 const SOUND_SETTINGS: &[&str] = &["brasa-settings sound", "systemsettings"];
 const BLUETOOTH_SETTINGS: &[&str] = &["brasa-settings bluetooth", "systemsettings"];
+const NOTIFICATION_SETTINGS: &[&str] = &["brasa-settings notifications", "systemsettings"];
 const SETTINGS: &[&str] = &["brasa-settings", "systemsettings"];
 
 /// Start a command line from the lists above.
@@ -381,6 +388,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 join_failed: None,
                 agent: None,
                 question: None,
+                pin: String::new(),
                 pairing: None,
                 pair_failed: None,
                 confirm: None,
@@ -848,17 +856,41 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Agent(event) => match event {
             bluetooth::AgentEvent::Ready(agent) => panel.agent = Some(agent),
             bluetooth::AgentEvent::Ask(request) => {
+                let typing = matches!(request.ask, bluetooth::Ask::EnterPin | bluetooth::Ask::EnterPasskey);
                 panel.question = Some(request);
+                panel.pin.clear();
+                let focus = if typing { iced::widget::operation::focus(iced::widget::Id::new(PIN_FIELD)) } else { Task::none() };
                 // A device asking to pair when the menu is shut: show the question.
                 if panel.dropdown != Some(Dropdown::Bluetooth) {
-                    return set_dropdown(panel, Some(Dropdown::Bluetooth));
+                    return Task::batch([set_dropdown(panel, Some(Dropdown::Bluetooth)), focus]);
                 }
+                return focus;
             }
             bluetooth::AgentEvent::Done => panel.question = None,
         },
         Message::Answer(yes) => {
             if let Some(agent) = &panel.agent {
                 agent.answer(yes);
+            }
+            panel.question = None;
+        }
+        Message::BtPin(text) => {
+            let passkey = matches!(panel.question.as_ref().map(|q| &q.ask), Some(bluetooth::Ask::EnterPasskey));
+            // A passkey is six digits; a PIN up to 16 letters or digits.
+            let (most, ok): (usize, fn(char) -> bool) = if passkey { (6, |c| c.is_ascii_digit()) } else { (16, |c| c.is_ascii_alphanumeric()) };
+            panel.pin = text.chars().filter(|c| ok(*c)).take(most).collect();
+        }
+        Message::PinEnter => {
+            let Some(q) = &panel.question else { return Task::none() };
+            let ready = match q.ask {
+                bluetooth::Ask::EnterPasskey => bluetooth::parse_passkey(&panel.pin).is_some(),
+                _ => bluetooth::valid_pin(&panel.pin),
+            };
+            if !ready {
+                return Task::none();
+            }
+            if let Some(agent) = &panel.agent {
+                agent.enter(std::mem::take(&mut panel.pin));
             }
             panel.question = None;
         }
@@ -1575,11 +1607,20 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                     Ask::Allow => (format!("Pair with {name}? It is asking to pair."), true),
                     Ask::TypePasskey(code) => (format!("Type {code:06} on {it}, then press Enter."), false),
                     Ask::TypePin(pin) => (format!("Type {pin} on {it}, then press Enter."), false),
+                    Ask::EnterPin => (format!("Enter the PIN for {name}. Older devices often use 0000 or 1234, or the one in their manual."), true),
+                    Ask::EnterPasskey => (format!("Enter the code {it} shows."), true),
                 };
                 items.push(status_label(look, words));
+                let typing = matches!(q.ask, Ask::EnterPin | Ask::EnterPasskey);
+                if typing {
+                    let label = if q.ask == Ask::EnterPin { "PIN" } else { "Code" };
+                    let field = k::field(look, label, &panel.pin, Message::BtPin).id(iced::widget::Id::new(PIN_FIELD)).on_submit(Message::PinEnter);
+                    items.push(iced::widget::container(field).padding([space::XS, space::SM]).into());
+                }
+                let pair = if typing { Message::PinEnter } else { Message::Answer(true) };
                 let mut buttons = row![Space::new().width(Length::Fill), k::button(look, kindling::ButtonKind::Secondary, "Cancel", Message::Answer(false))].spacing(space::XS);
                 if answer {
-                    buttons = buttons.push(k::button(look, kindling::ButtonKind::Primary, "Pair", Message::Answer(true)));
+                    buttons = buttons.push(k::button(look, kindling::ButtonKind::Primary, "Pair", pair));
                 }
                 items.push(iced::widget::container(buttons).padding([space::XS, space::SM]).into());
                 return placed_menu(panel, &status, which, strip, status_menu(look, items).into());
@@ -1650,7 +1691,7 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
                 items.push(k::menu_item(look, "Clear all", None, false, false, Message::NotesClear).into());
             }
             items.push(k::menu_separator(look));
-            items.push(settings_item("Notification settings", SETTINGS));
+            items.push(settings_item("Notification settings", NOTIFICATION_SETTINGS));
             status_menu(look, items).into()
         }
     };

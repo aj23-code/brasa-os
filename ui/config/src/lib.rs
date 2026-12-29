@@ -35,6 +35,13 @@
 //! [apps]
 //! terminal = "foot"             # what Super+Enter starts
 //!
+//! [notifications]
+//! sounds = true                 # a sound with each notification (not low-priority ones)
+//! [notifications.apps."org.mozilla.firefox"]   # by desktop-file id, or the app's name
+//! allowed = true                # false: its notifications are dropped
+//! popups = true                 # false: only in the Notifications menu
+//! sound = true
+//!
 //! [dock]
 //! pinned = ["firefox.desktop", "com.system76.CosmicFiles.desktop"]   # in order; leave out for Brasa's
 //!
@@ -68,6 +75,8 @@ pub struct Settings {
     pub apps: Apps,
     #[serde(skip_serializing_if = "is_default")]
     pub dock: Dock,
+    #[serde(skip_serializing_if = "is_default")]
+    pub notifications: Notifications,
     #[serde(skip_serializing_if = "is_default")]
     pub night_light: NightLight,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
@@ -278,6 +287,45 @@ pub fn minutes(time: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
+/// Notifications: sounds, and what each app may do.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    pub sounds: bool,
+    /// By desktop-file id (without ".desktop"), or the app's name when it
+    /// doesn't give one. Apps not listed may do everything.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub apps: std::collections::BTreeMap<String, AppNotifications>,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications { sounds: true, apps: Default::default() }
+    }
+}
+
+impl Notifications {
+    /// What app `key` may do.
+    pub fn app(&self, key: &str) -> AppNotifications {
+        self.apps.get(key).cloned().unwrap_or_default()
+    }
+}
+
+/// What one app's notifications may do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppNotifications {
+    pub allowed: bool,
+    pub popups: bool,
+    pub sound: bool,
+}
+
+impl Default for AppNotifications {
+    fn default() -> Self {
+        AppNotifications { allowed: true, popups: true, sound: true }
+    }
+}
+
 /// The dock.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -411,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn notification_choices_round_trip() {
+        let s = Settings::parse("[notifications]\nsounds = false\n[notifications.apps.\"org.example.Chat\"]\npopups = false\n").unwrap();
+        assert!(!s.notifications.sounds);
+        let chat = s.notifications.app("org.example.Chat");
+        assert!(chat.allowed && !chat.popups && chat.sound);
+        assert_eq!(s.notifications.app("other"), AppNotifications::default());
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+        assert!(!Settings::default().to_toml().contains("notifications"));
+    }
+
+    #[test]
     fn empty_file_is_all_defaults() {
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
         assert_eq!(Settings::default().idle.lock_after, 300);
@@ -425,6 +484,7 @@ mod tests {
             input: Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], touchpad_tap: false, ..Input::default() },
             apps: Apps { terminal: Some("foot".into()) },
             dock: Dock { pinned: Some(vec!["firefox.desktop".into()]) },
+            notifications: Notifications::default(),
             night_light: NightLight { enabled: true, ..NightLight::default() },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };

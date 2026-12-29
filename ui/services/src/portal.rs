@@ -13,7 +13,7 @@
 //! | `org.gnome.desktop.wm.preferences` | `button-layout` | minimise, maximise, close on the right |
 //! | `org.gnome.desktop.interface` | `gtk-theme` | Brasa's GTK theme for the look (`Brasa-dark-ember`; see `app_themes`) |
 //! | `org.gnome.desktop.interface` | `color-scheme` | `prefer-dark` or `prefer-light` |
-//! | `org.gnome.desktop.interface` | `icon-theme`, `cursor-theme`, `cursor-size`, `font-name` | Adwaita icons, the session's pointer, Inter 10.5 |
+//! | `org.gnome.desktop.interface` | `icon-theme`, `cursor-theme`, `cursor-size`, `font-name` | Papirus icons (dark or light), the session's pointer, Inter 10.5 |
 //!
 //! The `org.gnome` namespaces are GNOME's names for these settings: they are
 //! simply where GTK (and Firefox through it) looks; nothing GNOME runs.
@@ -43,7 +43,7 @@ pub fn settings(look: Appearance) -> HashMap<&'static str, HashMap<&'static str,
         kindling::Mode::Dark => (1, "prefer-dark"),
         kindling::Mode::Light => (2, "prefer-light"),
     };
-    let cursor = std::env::var("XCURSOR_THEME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "Adwaita".into());
+    let cursor = std::env::var("XCURSOR_THEME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "Bibata-Modern-Classic".into());
     let cursor_size = std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse::<i32>().ok()).unwrap_or(24);
     let value = |v: zbus::zvariant::Value<'_>| OwnedValue::try_from(v).expect("plain values convert");
     HashMap::from([
@@ -61,7 +61,7 @@ pub fn settings(look: Appearance) -> HashMap<&'static str, HashMap<&'static str,
             HashMap::from([
                 ("gtk-theme", value(app_themes::gtk_theme(look).into())),
                 ("color-scheme", value(gnome_scheme.into())),
-                ("icon-theme", value(app_themes::ICON_THEME.into())),
+                ("icon-theme", value(app_themes::icon_theme(look.mode).into())),
                 ("cursor-theme", value(cursor.into())),
                 ("cursor-size", value(cursor_size.into())),
                 ("font-name", value(app_themes::FONT.into())),

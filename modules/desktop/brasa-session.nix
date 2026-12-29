@@ -18,7 +18,7 @@ let
   greeter = pkgs.writeShellScript "brasa-greeter-session" ''
     export KINDLING_MODE=${cfg.compositor.theme}
     export BRASA_WALLPAPER=/run/current-system/sw/share/wallpapers/Brasa
-    export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 XCURSOR_PATH=/run/current-system/sw/share/icons
+    export XCURSOR_THEME=Bibata-Modern-Classic XCURSOR_SIZE=24 XCURSOR_PATH=/run/current-system/sw/share/icons
     export BRASA_XWAYLAND=0
     export BRASA_SESSIONS=${lib.escapeShellArg (lib.concatMapStringsSep ";" (s: "${s.name}=${s.command}") cfg.loginSessions)}
     if ! ls /dev/dri/renderD* >/dev/null 2>&1; then
@@ -68,7 +68,7 @@ let
     export XDG_SESSION_TYPE=wayland
     export XDG_CURRENT_DESKTOP=Brasa
     export XDG_SESSION_DESKTOP=brasa
-    export XCURSOR_THEME=''${XCURSOR_THEME:-Adwaita}
+    export XCURSOR_THEME=''${XCURSOR_THEME:-Bibata-Modern-Classic}
     export XCURSOR_SIZE=''${XCURSOR_SIZE:-24}
     export XCURSOR_PATH=''${XCURSOR_PATH:-$HOME/.icons:/run/current-system/sw/share/icons}
     export KINDLING_MODE=''${KINDLING_MODE:-${cfg.compositor.theme}}
@@ -185,7 +185,12 @@ in
           { src = "${pkgs.qt6Packages.qt6ct}/share/applications/qt6ct.desktop"; hide = true; }
         ];
       })
-      pkgs.adwaita-icon-theme # pointer and app icons until Brasa has its own
+      # Icons for other apps: Papirus, its folders in Ember's orange (brasa-portal
+      # names Papirus-Dark or Papirus-Light to suit the mode). The pointer:
+      # Bibata Modern Classic. Adwaita stays for the GNOME apps' own symbols.
+      (pkgs.papirus-icon-theme.override { color = "orange"; })
+      pkgs.bibata-cursors
+      pkgs.adwaita-icon-theme
       pkgs.hicolor-icon-theme
       # GTK 3 apps' look: brasa-portal lays Kindling's colours over it.
       pkgs.adw-gtk3
@@ -339,7 +344,7 @@ in
       [Settings]
       gtk-decoration-layout=appmenu:minimize,maximize,close
       gtk-theme-name=${if cfg.compositor.theme == "dark" then "adw-gtk3-dark" else "adw-gtk3"}
-      gtk-icon-theme-name=Adwaita
+      gtk-icon-theme-name=${if cfg.compositor.theme == "dark" then "Papirus-Dark" else "Papirus-Light"}
       gtk-font-name=Inter 10.5
     '';
     environment.etc."xdg/gtk-4.0/settings.ini".text = ''

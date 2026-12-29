@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `~/.local/share/themes/Brasa-<mode>-<accent>/` | GTK 3 and plain GTK 4 apps: adw-gtk3 with Kindling's colours. The portal names it as the GTK theme; a new name each time the look changes is what makes open GTK 3 apps load it again |
 //! | `~/.config/gtk-4.0/gtk.css` | libadwaita apps: Kindling's colours for both modes |
-//! | `~/.config/qt5ct/`, `~/.config/qt6ct/` | Qt apps (`QT_QPA_PLATFORMTHEME=qt5ct`): Fusion in Kindling's colours, Inter, Adwaita icons |
+//! | `~/.config/qt5ct/`, `~/.config/qt6ct/` | Qt apps (`QT_QPA_PLATFORMTHEME=qt5ct`): Fusion in Kindling's colours, Inter, Papirus icons |
 //! | `~/.config/kdeglobals`, `~/.local/share/color-schemes/Brasa.colors` | KDE apps: the colour scheme "Brasa" |
 //! | `~/.local/share/icons/hicolor/scalable/apps/brasa-*.svg` | Brasa's app icons in the accent colour |
 //! | `~/.config/cosmic/com.system76.CosmicTheme.*` | COSMIC apps (Brasa's core apps): their dark and light themes, made by COSMIC's own theme builder from Kindling's colours, and which one is in use |
@@ -28,8 +28,14 @@ use kindling::AccentColor;
 
 const MARK: &str = "Written by brasa-portal";
 
-/// The icon theme apps are told to use, until Brasa has its own.
-pub const ICON_THEME: &str = "Adwaita";
+/// The icon theme apps are told to use: Papirus (orange folders, in
+/// Ember's colour), its dark or light variant to suit the mode.
+pub fn icon_theme(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Dark => "Papirus-Dark",
+        Mode::Light => "Papirus-Light",
+    }
+}
 /// Interface text: Kindling's body text (14 px is 10.5 pt).
 pub const FONT: &str = "Inter 10.5";
 
@@ -319,10 +325,11 @@ fn qt(tool: &str, look: Appearance) -> std::io::Result<()> {
     // qt5ct/qt6ct (which watch their folder) load the new colours into
     // running apps.
     let text = format!(
-        "# {MARK}: Brasa's look for Qt apps ({}, {}). Saving in {tool} keeps your own settings instead.\n[Appearance]\ncolor_scheme_path={}\ncustom_palette=true\nicon_theme={ICON_THEME}\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\ngeneral=\"{}\"\nfixed=\"{}\"\n",
+        "# {MARK}: Brasa's look for Qt apps ({}, {}). Saving in {tool} keeps your own settings instead.\n[Appearance]\ncolor_scheme_path={}\ncustom_palette=true\nicon_theme={}\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\ngeneral=\"{}\"\nfixed=\"{}\"\n",
         look.mode.name(),
         look.accent.name(),
         colors.to_string_lossy(),
+        icon_theme(look.mode),
         font("Inter"),
         // The system's monospace font (fontconfig's alias), for code.
         font("monospace"),
