@@ -20,3 +20,5 @@ serde = "1"
 kindling = { path = "../kindling" }
 # Passwords for AccountsService, hashed as /etc/shadow keeps them (SHA-512 crypt).
 sha-crypt = { version = "0.5", features = ["simple"] }
+# Reaching oo7's socket as this person (getuid), dated folder names.
+libc = "0.2"

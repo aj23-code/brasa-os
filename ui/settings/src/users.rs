@@ -6,6 +6,12 @@
 //!
 //! The last administrator can't be removed or made standard, so someone can
 //! always manage the computer.
+//!
+//! Changing your own password asks for the current one and gives the keyring
+//! (saved passwords, oo7) the new one too, so it keeps opening at login. An
+//! administrator setting someone else's password can't do that (the keyring
+//! needs its old password): it stays as it was, and the keyring prompt asks
+//! that person for the old password, or lets them start over.
 
 use std::path::PathBuf;
 
@@ -27,6 +33,7 @@ pub enum Message {
     ChoosePicture,
     Picked(Result<Option<PathBuf>, String>),
     Admin(usize),
+    Current(String),
     Password(String),
     Again(String),
     SetPassword,
@@ -51,6 +58,8 @@ pub struct Page {
     selected: Option<u64>,
     /// The name field for the selected account.
     name: String,
+    /// Your current password, when changing your own.
+    current: String,
     password: String,
     again: String,
     removing: bool,
@@ -72,6 +81,35 @@ fn err(e: impl std::fmt::Display) -> String {
         "That needs an administrator's password.".into()
     } else {
         s
+    }
+}
+
+/// Runs a blocking call (PAM, oo7's socket) on its own thread.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.await.ok()
+}
+
+/// Your own password: check the current one (PAM, as the lock screen does),
+/// change it, then give the keyring the new one.
+async fn change_own(a: Account, old: String, new: String) -> Result<&'static str, String> {
+    let (user, check) = (a.user_name.clone(), old.clone());
+    match blocking(move || brasa_login::pam::authenticate("brasa-lock", &user, &check)).await {
+        Some(Ok(())) => {}
+        _ => return Err("Your current password isn't right.".into()),
+    }
+    users::set_password(a.clone(), new.clone()).await.map_err(err)?;
+    let user = a.user_name;
+    match blocking(move || services::keyring::change_password(&user, &old, &new)).await {
+        Some(Ok(())) => Ok("Password changed, for your saved passwords too."),
+        Some(Err(e)) => {
+            eprintln!("brasa-settings: keyring: {e}");
+            Ok("Password changed. Your saved passwords still open with the old one.")
+        }
+        None => Ok("Password changed. Your saved passwords still open with the old one."),
     }
 }
 
@@ -110,6 +148,7 @@ impl Page {
                 self.selected = Some(uid);
                 self.adding = false;
                 self.removing = false;
+                self.current.clear();
                 self.password.clear();
                 self.again.clear();
                 self.problem = None;
@@ -140,6 +179,7 @@ impl Page {
                     return self.act("Account type changed.", users::set_admin(a, i == 1));
                 }
             }
+            Message::Current(p) => self.current = p,
             Message::Password(p) => self.password = p,
             Message::Again(p) => self.again = p,
             Message::SetPassword => {
@@ -148,9 +188,22 @@ impl Page {
                     return Task::none();
                 }
                 if let Some(a) = self.account().cloned() {
+                    if a.me && !a.locked {
+                        if self.current.is_empty() {
+                            self.problem = Some("Enter your current password too.".into());
+                            return Task::none();
+                        }
+                        let (old, new) = (std::mem::take(&mut self.current), std::mem::take(&mut self.password));
+                        self.again.clear();
+                        self.busy = true;
+                        self.problem = None;
+                        self.note = None;
+                        return Task::perform(change_own(a, old, new), Message::Done);
+                    }
+                    let done = if a.me { "Password set." } else { "Password changed. Their saved passwords keep the old one until they open them with it, or start over." };
                     let p = std::mem::take(&mut self.password);
                     self.again.clear();
-                    return self.act("Password changed.", users::set_password(a, p));
+                    return self.act(done, users::set_password(a, p));
                 }
             }
             Message::AskRemove => self.removing = true,
@@ -273,6 +326,12 @@ impl Page {
             body = body.push(ui::note(look, "The only administrator stays one, so someone can always manage this computer."));
         }
         body = body.push(ui::heading(if a.locked { "Set a password" } else { "Change password" }));
+        if a.me && !a.locked {
+            body = body.push(row![
+                container(k::field(look, "Current password", &self.current, Message::Current).secure(true)).width(Length::FillPortion(2)),
+                Space::new().width(Length::FillPortion(1)),
+            ].spacing(space::SM));
+        }
         body = body.push(row![
             container(k::field(look, "New password", &self.password, Message::Password).secure(true)).width(Length::Fill),
             container(k::field(look, "Again", &self.again, Message::Again).secure(true).on_submit(Message::SetPassword)).width(Length::Fill),
@@ -340,6 +399,21 @@ mod tests {
 
     fn acct(uid: u64, name: &str, admin: bool, me: bool) -> Account {
         Account { uid, user_name: name.into(), admin, me, ..Account::default() }
+    }
+
+    #[test]
+    fn own_password_needs_the_current_one() {
+        let mut page = Page::default();
+        let _ = page.update(Message::Loaded(Ok(vec![acct(1000, "brasauser", true, true)])));
+        let _ = page.update(Message::Password("long enough".into()));
+        let _ = page.update(Message::Again("long enough".into()));
+        let _ = page.update(Message::SetPassword);
+        assert_eq!(page.problem.as_deref(), Some("Enter your current password too."));
+        assert!(!page.busy);
+        let _ = page.update(Message::Current("old one".into()));
+        let _ = page.update(Message::SetPassword);
+        assert!(page.busy);
+        assert!(page.current.is_empty() && page.password.is_empty());
     }
 
     #[test]

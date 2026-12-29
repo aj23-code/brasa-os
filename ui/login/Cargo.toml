@@ -1,6 +1,6 @@
 [package]
 name = "brasa-login"
-description = "Brasa's lock screen, login screen and admin prompt (Kindling): brasa-lock, brasa-greeter, brasa-admin-prompt"
+description = "Brasa's lock screen, login screen, admin prompt and keyring prompt (Kindling): brasa-lock, brasa-greeter, brasa-admin-prompt, brasa-keyring-prompt"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -22,3 +22,8 @@ serde_json = "1"
 # PAM (the lock screen checks the password itself) and allocations PAM frees.
 libc = "0.2"
 futures = "0.3"
+# The keyring prompt answers oo7 over D-Bus, and starts the keyring over
+# through brasa-services.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt"] }
+brasa-services = { path = "../services" }

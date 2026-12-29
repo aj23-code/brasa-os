@@ -74,5 +74,3 @@ They currently try `systemsettings` first, then the interim tool.
   smaller.
 - Two identical screens without serial numbers share one saved entry.
 - Rotation isn't supported (wlr-output-management requests for it are refused).
-- oo7 would ask for the keyring password with its own prompt if it differs from the
-  login password; Brasa has no prompt of its own for that yet.

@@ -556,6 +556,7 @@ name = "brasa-login"
 version = "0.1.0"
 dependencies = [
  "brasa-config",
+ "brasa-services",
  "chrono",
  "futures",
  "iced",
@@ -565,6 +566,8 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]
@@ -573,6 +576,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "kindling",
+ "libc",
  "serde",
  "serde_json",
  "sha-crypt",
@@ -587,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "brasa-config",
+ "brasa-login",
  "brasa-services",
  "futures",
  "iced",

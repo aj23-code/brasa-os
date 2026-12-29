@@ -241,6 +241,13 @@ in
     # logs in on Brasa's login screen.
     services.oo7.enable = true;
     security.pam.services.greetd.oo7.enable = true;
+    # When a keyring is locked anyway (its password was changed by an
+    # administrator, or it was made with another one), oo7 asks through
+    # Brasa's keyring prompt: brasa-keyring-agent owns org.kde.secretprompter,
+    # the protocol oo7 uses for Plasma's prompt, and oo7 only uses it when its
+    # own environment says KDE (set for oo7 alone, not the session; the
+    # oo7-daemon entry with the user services below).
+    services.dbus.packages = [ brasaPkgs.brasa-ui ];
 
     # What the bar's status menus read: battery and power modes, Bluetooth.
     # (NetworkManager and PipeWire come from base.nix.)
@@ -286,6 +293,19 @@ in
       # Brasa's portal (settings for apps) starts with the session rather than
       # when an app first asks, because it also writes the GTK and Qt themes
       # (brasa-services' app_themes) that apps read as they start.
+      oo7-daemon.environment.XDG_CURRENT_DESKTOP = "KDE";
+      # Started by D-Bus when oo7 first needs a password (the service file is
+      # in brasa-ui); it starts brasa-keyring-prompt for each request.
+      brasa-keyring-agent = {
+        description = "Brasa keyring agent: asks for the keyring's password";
+        environment.BRASA_KEYRING_PROMPT = "${brasaPkgs.brasa-ui}/bin/brasa-keyring-prompt";
+        serviceConfig = {
+          Type = "dbus";
+          BusName = "org.kde.secretprompter";
+          ExecStart = "${brasaPkgs.brasa-ui}/bin/brasa-keyring-agent";
+          Restart = "on-failure";
+        };
+      };
       brasa-portal = {
         description = "Brasa portal: settings for apps, and GTK, Qt, KDE and COSMIC themes in Kindling's look";
         partOf = [ "brasa-session.target" ];

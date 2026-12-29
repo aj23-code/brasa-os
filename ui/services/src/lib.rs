@@ -11,6 +11,7 @@
 //! | Notifications | Brasa's own server (D-Bus, session bus) | `notifications` |
 //! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
 //! | Accounts  | AccountsService (D-Bus, system bus)      | `users` |
+//! | Keyring   | oo7's socket (`/run/user/UID/oo7-pam.sock`) | `keyring` |
 //!
 //! `portal` is the other way round: Brasa's settings portal backend, which
 //! tells apps Kindling's preferences (binary `brasa-portal`). `polkit` is
@@ -26,6 +27,7 @@
 pub mod app_themes;
 pub mod bluetooth;
 pub mod cosmic_settings;
+pub mod keyring;
 pub mod media;
 pub mod network;
 pub mod notifications;

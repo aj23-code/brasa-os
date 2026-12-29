@@ -8,6 +8,7 @@
 #   brasa-lock            the lock screen (session lock, PAM); brasa-lockd starts it when the session should lock
 #   brasa-greeter         the login screen (greetd, inside the compositor's kiosk mode)
 #   brasa-polkit-agent    the session's polkit agent; brasa-admin-prompt asks for the password
+#   brasa-keyring-agent   answers oo7's keyring prompts; brasa-keyring-prompt asks for the keyring's password
 #   brasa-settings        Brasa Settings
 #   brasa-viewer          Brasa's image viewer (Image Viewer)
 #   brasa-calculator      Brasa's calculator (Calculator)
@@ -87,6 +88,14 @@ rustPlatform.buildRustPackage {
     Exec=$out/bin/brasa-portal
     SystemdService=brasa-portal.service
     EOF
+    # The keyring's prompts: oo7 hands them to org.kde.secretprompter when D-Bus
+    # can start it (the Brasa session points oo7 at it, brasa-session.nix).
+    cat > $out/share/dbus-1/services/org.kde.secretprompter.service <<EOF
+    [D-BUS Service]
+    Name=org.kde.secretprompter
+    Exec=$out/bin/brasa-keyring-agent
+    SystemdService=brasa-keyring-agent.service
+    EOF
     # Brasa Settings in app lists (and its window known to the dock).
     mkdir -p $out/share/applications
     cat > $out/share/applications/brasa-settings.desktop <<EOF
@@ -135,7 +144,7 @@ rustPlatform.buildRustPackage {
   # installer also gets the disk tools it calls.
   postFixup = ''
     # The compositor loads EGL at runtime and paints title bars in Inter.
-    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-settings brasa-calculator; do
+    for bin in kindling-panel-test kindling-gallery brasa-compositor brasa-lock brasa-greeter brasa-admin-prompt brasa-keyring-prompt brasa-settings brasa-calculator; do
       wrapProgram $out/bin/$bin --prefix LD_LIBRARY_PATH : ${runtimeLibs} ${fonts}
     done
     # Settings names keyboard layouts from xkeyboard-config's list.

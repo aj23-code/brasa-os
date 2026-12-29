@@ -17,6 +17,8 @@ config = { package = "brasa-config", path = "../config" }
 futures = "0.3"
 # Network, Bluetooth and sound: the same live state and actions the bar uses.
 services = { package = "brasa-services", path = "../services" }
+# Checking your current password before changing it (PAM, as the lock screen).
+brasa-login = { path = "../login" }
 # One window: later starts hand their page over a socket.
 tokio = { version = "1", features = ["net", "io-util"] }
 # The screens, over wlr-output-management (the compositor speaks it; same

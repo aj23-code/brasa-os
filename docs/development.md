@@ -49,10 +49,12 @@ ui/services/              brasa-services: live system state for the shell's stat
                           PipeWire via wpctl, UPower, power profiles, MPRIS, logind) and their actions; brasa-status CLI;
                           Brasa's notification server (org.freedesktop.Notifications) and Bluetooth pairing agent;
                           brasa-portal (settings portal), brasa-lockd (starts the lock screen when the session locks) and
-                          brasa-polkit-agent (polkit agent: starts the admin prompt)
+                          brasa-polkit-agent (polkit agent: starts the admin prompt), brasa-keyring-agent (oo7's keyring
+                          prompts: starts the keyring prompt); `keyring` talks to oo7's socket (new password, starting over)
 ui/config/                brasa-config: Brasa's settings file (~/.config/brasa/settings.toml): idle times, display arrangements
 ui/login/                 brasa-lock (lock screen: session lock, PAM), brasa-greeter (login screen on greetd) and
-                          brasa-admin-prompt (password for administrator rights, through polkit's helper), one Kindling look
+                          brasa-admin-prompt (password for administrator rights, through polkit's helper) and
+                          brasa-keyring-prompt (the keyring's password, for oo7), one Kindling look
 ui/panel-test/            throwaway test: menu bar, dock and notification popups as layer-shell panels (pill for Spark kept), and kindling-gallery,
                           a window showing every component in both themes (VM only)
 pkgs/brasa-ui.nix         builds the ui/ workspace: installer, compositor, test panel, gallery (bundles Inter and Space Grotesk)
