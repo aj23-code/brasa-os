@@ -163,9 +163,31 @@ fn start_xwayland(socket: &OsStr) {
 }
 
 /// Tell D-Bus and systemd where the display is, so apps started by them (portals,
-/// notifications, anything activated on demand) can reach it.
+/// notifications, anything activated on demand) can reach it. The panels are
+/// systemd services too, so this is also the environment of every app opened
+/// from the dock or the app menu: the pointer theme and the session's app
+/// settings (brasa-session) go along, or those apps miss them (Steam showed its
+/// own pointer). SDL_VIDEODRIVER stays out: games bundle SDL builds too old for
+/// its "wayland,x11" list.
 fn export_environment() {
-    let vars = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "KINDLING_GLASS", "KINDLING_MODE", "ICED_BACKEND"];
+    let vars = [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XDG_SESSION_DESKTOP",
+        "KINDLING_GLASS",
+        "KINDLING_MODE",
+        "ICED_BACKEND",
+        "XCURSOR_THEME",
+        "XCURSOR_SIZE",
+        "XCURSOR_PATH",
+        "GTK_USE_PORTAL",
+        "MOZ_ENABLE_WAYLAND",
+        "NIXOS_OZONE_WL",
+        "QT_QPA_PLATFORM",
+        "BRASA_TERMINAL",
+    ];
     let present: Vec<&str> = vars.iter().copied().filter(|v| std::env::var_os(v).is_some()).collect();
     let ok = Command::new("dbus-update-activation-environment").arg("--systemd").args(&present).status();
     if ok.map(|s| !s.success()).unwrap_or(true) {

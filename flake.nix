@@ -63,6 +63,8 @@
         brasa-wallpapers = pkgs.callPackage ./pkgs/brasa-wallpapers.nix { };
         brasa-cosmic-theme = pkgs.callPackage ./pkgs/brasa-cosmic-theme.nix { };
         brasa-test-page = pkgs.callPackage ./pkgs/brasa-test-page.nix { };
+        xwayland-satellite = pkgs.callPackage ./pkgs/xwayland-satellite.nix { };
+        cosmic-store = pkgs.callPackage ./pkgs/cosmic-store.nix { };
       };
 
       nixosConfigurations = {

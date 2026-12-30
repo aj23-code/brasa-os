@@ -99,6 +99,15 @@ let
 in
 {
   options.brasa = {
+    store.hiddenApps = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "com.valvesoftware.Steam" ];
+      description = ''
+        App IDs the Store doesn't offer: apps the system already has, so it
+        doesn't show "Install" for them and nobody installs a second copy.
+      '';
+    };
     compositor.startup = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -145,7 +154,7 @@ in
       brasaPkgs.brasa-test-page # Settings > Printers' test page
       brasaPkgs.brasa-wallpapers
       session
-      pkgs.xwayland-satellite # X11 apps (Steam, older programs)
+      brasaPkgs.xwayland-satellite # X11 apps (Steam, older programs); patched, pkgs/xwayland-satellite.nix
       pkgs.grim # screenshots from the command line (wlr-screencopy)
       screenshot # Print and Shift+Print
       # Clipboard history (Super+V): cliphist keeps what is copied, fed by
@@ -161,7 +170,7 @@ in
       pkgs.cosmic-edit # text editor
       pkgs.cosmic-player # music and videos
       pkgs.mission-center # system monitor
-      pkgs.cosmic-store # apps from Flathub (below)
+      brasaPkgs.cosmic-store # apps from Flathub (below); patched, pkgs/cosmic-store.nix
       # COSMIC's Files, Store and Terminal under Brasa's own icons: their app entries
       # again, pointing at the icons brasa-ui installs, taking precedence.
       # Other projects' apps under plain names and Brasa's icons (credited
@@ -170,7 +179,7 @@ in
         id = "desktop";
         entries = [
           { src = "${pkgs.cosmic-files}/share/applications/com.system76.CosmicFiles.desktop"; name = "Files"; icon = "brasa-files"; }
-          { src = "${pkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop"; name = "Store"; icon = "brasa-store"; }
+          { src = "${brasaPkgs.cosmic-store}/share/applications/com.system76.CosmicStore.desktop"; name = "Store"; icon = "brasa-store"; }
           { src = "${pkgs.cosmic-term}/share/applications/com.system76.CosmicTerm.desktop"; name = "Terminal"; icon = "brasa-terminal"; }
           { src = "${pkgs.cosmic-edit}/share/applications/com.system76.CosmicEdit.desktop"; name = "Text Editor"; icon = "brasa-editor"; }
           { src = "${pkgs.cosmic-player}/share/applications/com.system76.CosmicPlayer.desktop"; name = "Media Player"; icon = "brasa-player"; }
@@ -367,6 +376,8 @@ in
     # Administrators install without a password (Flatpak's own polkit rule
     # for the wheel group); others are asked through Brasa's admin prompt.
     services.flatpak.enable = true;
+    # What the Store leaves out (brasa.store.hiddenApps; pkgs/cosmic-store.nix).
+    environment.etc."brasa-store/hidden-apps".text = lib.concatMapStrings (app: "${app}\n") cfg.store.hiddenApps;
     # The web browser (and PDFs), without Mozilla's telemetry, studies, ads,
     # sponsored and recommended content, location lookups or preloaded
     # shortcut sites (docs/privacy.md). Kept, because they do something for

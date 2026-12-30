@@ -27,6 +27,23 @@ Pushed in this round, from the user's first look at Brasa on real hardware:
   the first VM try lost the drop when released outside the picture, fixed but
   not yet re-tried).
 
+## Progress on Blaze (2026-12-29, evening)
+
+- Dynamic link error: gone. Blaze runs release 2026.12.30 with nix-ld, and the
+  Claude desktop app works.
+- Steam's slow start (1) and windowed Big Picture (2): the user no longer sees
+  them since signing in to Steam.
+- Fixed in the repo, not yet released or tried on Blaze (see CHANGELOG): Steam's
+  minimise and maximise buttons (3; patched xwayland-satellite), Steam's pointer
+  (4; the compositor passes XCURSOR_* and the session's app settings to
+  systemd), the Store's "Install" for Steam (5; patched cosmic-store). To try
+  them before a release, with the user running sudo:
+  `sudo nixos-rebuild test --flake /etc/brasa#local --override-input brasa path:<this repo>`,
+  then log out and back in (the compositor and xwayland-satellite only change
+  with a new session). `test` lasts until the next restart.
+- Still open: whether Steam's close button works now (it may only hide the
+  window to the tray), and the general "clunky" feel (6).
+
 ## First job on Blaze: the dynamic link error
 
 The user hit a dynamic link error getting Claude Code going on Blaze. Likely

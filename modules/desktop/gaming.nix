@@ -79,6 +79,9 @@ in
       # Not NixOS's Steam session (programs.steam.gamescopeSession): game
       # mode (above) is Brasa's.
     };
+    # Steam is part of the system here: the Store doesn't offer Flathub's
+    # copy too (it showed "Install" beside the Steam already installed).
+    brasa.store.hiddenApps = [ "com.valvesoftware.Steam" ];
     programs.gamescope = {
       enable = true;
       capSysNice = true;

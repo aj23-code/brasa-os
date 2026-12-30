@@ -1,0 +1,344 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index d3bf003..6a67e49 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -18,7 +18,8 @@ pub trait XConnection: Sized + 'static {
+     type X11Selection: X11Selection;
+ 
+     fn set_window_dims(&mut self, window: x::Window, dims: PendingSurfaceState) -> bool;
+-    fn set_fullscreen(&mut self, window: x::Window, fullscreen: bool);
++    /// Writes _NET_WM_STATE: fullscreen and maximized, as the compositor configured them.
++    fn set_wm_state(&mut self, window: x::Window, fullscreen: bool, maximized: bool);
+     fn focus_window(&mut self, window: x::Window, output_name: Option<String>);
+     fn send_take_focus(&mut self, window: x::Window);
+     fn close_window(&mut self, window: x::Window);
+diff --git a/src/server/event.rs b/src/server/event.rs
+index acf51d9..51c55c4 100644
+--- a/src/server/event.rs
++++ b/src/server/event.rs
+@@ -388,13 +388,19 @@ impl SurfaceEvents {
+                 let mut role = data.get::<&mut SurfaceRole>().unwrap();
+                 if let SurfaceRole::Toplevel(Some(toplevel)) = &mut *role {
+                     let prev_fs = toplevel.fullscreen;
++                    let prev_max = toplevel.maximized;
+                     toplevel.fullscreen =
+                         states.contains(&(u32::from(xdg_toplevel::State::Fullscreen) as u8));
+-                    if toplevel.fullscreen != prev_fs {
+-                        state.connection.set_fullscreen(
++                    toplevel.maximized =
++                        states.contains(&(u32::from(xdg_toplevel::State::Maximized) as u8));
++                    if toplevel.fullscreen != prev_fs || toplevel.maximized != prev_max {
++                        state.connection.set_wm_state(
+                             *data.get::<&x::Window>().unwrap(),
+                             toplevel.fullscreen,
++                            toplevel.maximized,
+                         );
++                    }
++                    if toplevel.fullscreen != prev_fs {
+                         if let Some(decorations) = toplevel.decoration.satellite.as_mut() {
+                             decorations.handle_fullscreen(toplevel.fullscreen);
+                         }
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index a436331..e9a8bc3 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -240,6 +240,7 @@ struct ToplevelData {
+     toplevel: XdgToplevel,
+     xdg: XdgSurfaceData,
+     fullscreen: bool,
++    maximized: bool,
+     decoration: decoration::DecorationsData,
+ }
+ 
+@@ -436,7 +437,7 @@ impl<S: X11Selection> XConnection for NoConnection<S> {
+     fn raise_to_top(&mut self, _: x::Window) {
+         debug!("could not raise window to top without XWayland initialized");
+     }
+-    fn set_fullscreen(&mut self, _: x::Window, _: bool) {
++    fn set_wm_state(&mut self, _: x::Window, _: bool, _: bool) {
+         debug!("could not toggle fullscreen without XWayland initialized");
+     }
+     fn set_window_dims(&mut self, _: x::Window, _: crate::server::PendingSurfaceState) -> bool {
+@@ -1228,6 +1229,56 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         }
+     }
+ 
++    /// _NET_WM_STATE_MAXIMIZED_VERT/_HORZ from the client: xdg_toplevel has
++    /// one maximized state, so either one asks for it.
++    pub fn set_maximized(&mut self, window: x::Window, state: super::xstate::SetState) {
++        let Some(data) = self
++            .windows
++            .get(&window)
++            .copied()
++            .and_then(|id| self.world.entity(id).ok())
++        else {
++            warn!("Tried to maximize unknown window {window:?}");
++            return;
++        };
++        let role = data.get::<&SurfaceRole>();
++        let Some(SurfaceRole::Toplevel(Some(toplevel))) = role.as_deref() else {
++            warn!("Tried to maximize an unmapped toplevel or non toplevel: {window:?}");
++            return;
++        };
++
++        use crate::xstate::SetState;
++        let maximize = match state {
++            SetState::Add => true,
++            SetState::Remove => false,
++            SetState::Toggle => !toplevel.maximized,
++        };
++        if maximize {
++            toplevel.toplevel.set_maximized();
++        } else {
++            toplevel.toplevel.unset_maximized();
++        }
++    }
++
++    /// WM_CHANGE_STATE to IconicState from the client: minimize.
++    pub fn minimize_window(&mut self, window: x::Window) {
++        let Some(data) = self
++            .windows
++            .get(&window)
++            .copied()
++            .and_then(|id| self.world.entity(id).ok())
++        else {
++            warn!("Tried to minimize unknown window {window:?}");
++            return;
++        };
++        let role = data.get::<&SurfaceRole>();
++        let Some(SurfaceRole::Toplevel(Some(toplevel))) = role.as_deref() else {
++            warn!("Tried to minimize an unmapped toplevel or non toplevel: {window:?}");
++            return;
++        };
++        toplevel.toplevel.set_minimized();
++    }
++
+     pub fn set_transient_for(&mut self, window: x::Window, parent: x::Window) {
+         let Some(mut win) = self
+             .windows
+@@ -1589,6 +1640,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             },
+             toplevel,
+             fullscreen: false,
++            maximized: false,
+             decoration: DecorationsData {
+                 wl: wl_decoration,
+                 satellite: sat_decoration,
+diff --git a/src/server/tests.rs b/src/server/tests.rs
+index fa70c7d..2072b7e 100644
+--- a/src/server/tests.rs
++++ b/src/server/tests.rs
+@@ -162,6 +162,8 @@ struct FakeXConnection {
+     focused_window: Option<Window>,
+     send_take_focus_window: Option<Window>,
+     windows: HashMap<Window, WindowData>,
++    /// Windows whose _NET_WM_STATE says maximized.
++    maximized: std::collections::HashSet<Window>,
+     set_window_dims_counter: usize,
+ }
+ 
+@@ -210,8 +212,13 @@ impl super::XConnection for FakeXConnection {
+     }
+ 
+     #[track_caller]
+-    fn set_fullscreen(&mut self, window: xcb::x::Window, fullscreen: bool) {
++    fn set_wm_state(&mut self, window: xcb::x::Window, fullscreen: bool, maximized: bool) {
+         self.window_mut(window).fullscreen = fullscreen;
++        if maximized {
++            self.maximized.insert(window);
++        } else {
++            self.maximized.remove(&window);
++        }
+     }
+ 
+     #[track_caller]
+@@ -3343,3 +3350,53 @@ fn decorations_max_height_int_max() {
+ /// See Pointer::handle_event for an explanation.
+ #[test]
+ fn popup_pointer_motion_workaround() {}
++
++#[test]
++fn maximize() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let win = Window::new(1);
++    let (_, id) = f.create_toplevel(&comp, win);
++    let maximized = |f: &TestFixture<_>| {
++        f.testwl
++            .get_surface_data(id)
++            .unwrap()
++            .toplevel()
++            .states
++            .contains(&xdg_toplevel::State::Maximized)
++    };
++
++    f.satellite.set_maximized(win, SetState::Add);
++    f.run();
++    f.run();
++    assert!(maximized(&f));
++    // Written back to _NET_WM_STATE, so the app shows "restore".
++    assert!(f.connection().maximized.contains(&win));
++
++    f.satellite.set_maximized(win, SetState::Remove);
++    f.run();
++    f.run();
++    assert!(!maximized(&f));
++    assert!(!f.connection().maximized.contains(&win));
++
++    f.satellite.set_maximized(win, SetState::Toggle);
++    f.run();
++    f.run();
++    assert!(maximized(&f));
++
++    f.satellite.set_maximized(win, SetState::Toggle);
++    f.run();
++    f.run();
++    assert!(!maximized(&f));
++}
++
++#[test]
++fn minimize() {
++    let (mut f, comp) = TestFixture::new_with_compositor();
++    let win = Window::new(1);
++    let (_, id) = f.create_toplevel(&comp, win);
++
++    f.satellite.minimize_window(win);
++    f.run();
++    f.run();
++    assert!(f.testwl.get_surface_data(id).unwrap().toplevel().minimized);
++}
+diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
+index 6f08eb9..5c4a05f 100644
+--- a/src/xstate/mod.rs
++++ b/src/xstate/mod.rs
+@@ -293,6 +293,8 @@ impl XState {
+                 self.atoms.motif_wm_hints,
+                 self.atoms.net_wm_state,
+                 self.atoms.wm_fullscreen,
++                self.atoms.wm_maximized_vert,
++                self.atoms.wm_maximized_horz,
+                 self.atoms.moveresize,
+             ],
+         );
+@@ -551,11 +553,21 @@ impl XState {
+ 
+                 trace!("_NET_WM_STATE ({action:?}) props: {prop1:?} {prop2:?}");
+ 
++                // Clients ask for both maximized atoms in one message; one
++                // request to the compositor is enough.
++                let mut maximize_done = false;
+                 for prop in [prop1, prop2] {
+                     match prop {
+                         x if x == self.atoms.wm_fullscreen => {
+                             server_state.set_fullscreen(e.window(), action);
+                         }
++                        x if (x == self.atoms.wm_maximized_vert
++                            || x == self.atoms.wm_maximized_horz)
++                            && !maximize_done =>
++                        {
++                            maximize_done = true;
++                            server_state.set_maximized(e.window(), action);
++                        }
+                         _ => {}
+                     }
+                 }
+@@ -563,6 +575,14 @@ impl XState {
+             x if x == self.atoms.active_win => {
+                 server_state.activate_window(e.window());
+             }
++            x if x == self.atoms.wm_change_state => {
++                let x::ClientMessageData::Data32(data) = e.data() else {
++                    unreachable!();
++                };
++                if data[0] == WmState::Iconic as u32 {
++                    server_state.minimize_window(e.window());
++                }
++            }
+             x if x == self.atoms.moveresize => {
+                 let x::ClientMessageData::Data32(data) = e.data() else {
+                     unreachable!();
+@@ -905,6 +925,9 @@ xcb::atoms_struct! {
+         wm_pid => b"_NET_WM_PID" only_if_exists = false,
+         net_wm_state => b"_NET_WM_STATE" only_if_exists = false,
+         wm_fullscreen => b"_NET_WM_STATE_FULLSCREEN" only_if_exists = false,
++        wm_maximized_vert => b"_NET_WM_STATE_MAXIMIZED_VERT" only_if_exists = false,
++        wm_maximized_horz => b"_NET_WM_STATE_MAXIMIZED_HORZ" only_if_exists = false,
++        wm_change_state => b"WM_CHANGE_STATE" only_if_exists = false,
+         active_win => b"_NET_ACTIVE_WINDOW" only_if_exists = false,
+         client_list => b"_NET_CLIENT_LIST" only_if_exists = false,
+         supported => b"_NET_SUPPORTED" only_if_exists = false,
+@@ -1357,12 +1380,15 @@ impl XConnection for RealConnection {
+         true
+     }
+ 
+-    fn set_fullscreen(&mut self, window: x::Window, fullscreen: bool) {
+-        let data = if fullscreen {
+-            std::slice::from_ref(&self.atoms.wm_fullscreen)
+-        } else {
+-            &[]
+-        };
++    fn set_wm_state(&mut self, window: x::Window, fullscreen: bool, maximized: bool) {
++        let mut atoms = Vec::with_capacity(3);
++        if fullscreen {
++            atoms.push(self.atoms.wm_fullscreen);
++        }
++        if maximized {
++            atoms.extend([self.atoms.wm_maximized_vert, self.atoms.wm_maximized_horz]);
++        }
++        let data = atoms.as_slice();
+ 
+         if let Err(e) = self
+             .connection
+diff --git a/testwl/src/lib.rs b/testwl/src/lib.rs
+index b9b5503..7df0e92 100644
+--- a/testwl/src/lib.rs
++++ b/testwl/src/lib.rs
+@@ -159,6 +159,7 @@ pub struct Toplevel {
+     pub max_size: Option<Vec2>,
+     pub states: Vec<xdg_toplevel::State>,
+     pub closed: bool,
++    pub minimized: bool,
+     pub title: Option<String>,
+     pub app_id: Option<String>,
+     pub decoration: Option<(
+@@ -1595,6 +1596,33 @@ impl Dispatch<XdgToplevel, SurfaceId> for State {
+                 let states = toplevel.states.clone();
+                 state.configure_toplevel(*surface_id, 100, 100, states);
+             }
++            xdg_toplevel::Request::SetMaximized => {
++                let data = state.surfaces.get_mut(surface_id).unwrap();
++                let Some(SurfaceRole::Toplevel(toplevel)) = &mut data.role else {
++                    unreachable!();
++                };
++                if !toplevel.states.contains(&xdg_toplevel::State::Maximized) {
++                    toplevel.states.push(xdg_toplevel::State::Maximized);
++                }
++                let states = toplevel.states.clone();
++                state.configure_toplevel(*surface_id, 100, 100, states);
++            }
++            xdg_toplevel::Request::UnsetMaximized => {
++                let data = state.surfaces.get_mut(surface_id).unwrap();
++                let Some(SurfaceRole::Toplevel(toplevel)) = &mut data.role else {
++                    unreachable!();
++                };
++                toplevel.states.retain(|s| *s != xdg_toplevel::State::Maximized);
++                let states = toplevel.states.clone();
++                state.configure_toplevel(*surface_id, 100, 100, states);
++            }
++            xdg_toplevel::Request::SetMinimized => {
++                let data = state.surfaces.get_mut(surface_id).unwrap();
++                let Some(SurfaceRole::Toplevel(toplevel)) = &mut data.role else {
++                    unreachable!();
++                };
++                toplevel.minimized = true;
++            }
+             xdg_toplevel::Request::Destroy => {}
+             xdg_toplevel::Request::SetTitle { title } => {
+                 let data = state.surfaces.get_mut(surface_id).unwrap();
+@@ -1660,6 +1688,7 @@ impl Dispatch<XdgSurface, SurfaceId> for State {
+                     max_size: None,
+                     states: Vec::new(),
+                     closed: false,
++                    minimized: false,
+                     title: None,
+                     app_id: None,
+                     decoration: None,

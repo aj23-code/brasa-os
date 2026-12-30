@@ -1,0 +1,34 @@
+--- a/src/appstream_cache.rs
++++ b/src/appstream_cache.rs
+@@ -473,6 +473,31 @@
+             self.load_original();
+             self.save_cache(&source_id);
+         }
++        self.remove_hidden();
++    }
++
++    /// Brasa: apps the system already has (one app ID per line in
++    /// /etc/brasa-store/hidden-apps) aren't offered again, so Steam doesn't
++    /// show "Install" beside the Steam that is part of the system.
++    fn remove_hidden(&mut self) {
++        let Ok(list) = fs::read_to_string("/etc/brasa-store/hidden-apps") else {
++            return;
++        };
++        let hidden: HashSet<&str> = list
++            .lines()
++            .map(str::trim)
++            .filter(|l| !l.is_empty() && !l.starts_with('#'))
++            .collect();
++        if hidden.is_empty() {
++            return;
++        }
++        self.infos.retain(|id, _| !hidden.contains(id.raw()));
++        for ids in self.pkgnames.values_mut() {
++            ids.retain(|id| !hidden.contains(id.raw()));
++        }
++        for ids in self.addons.values_mut() {
++            ids.retain(|id| !hidden.contains(id.raw()));
++        }
+     }
+ 
+     pub fn icon_path(
