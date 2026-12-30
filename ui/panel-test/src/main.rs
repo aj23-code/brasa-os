@@ -70,6 +70,7 @@ mod clipboard;
 mod apps;
 mod hardware;
 mod popups;
+mod strip;
 mod toplevels;
 mod tray;
 
@@ -104,6 +105,8 @@ struct Panel {
     dock_watch: config::Watch,
     /// The dock item whose right-click menu is open.
     context: Option<usize>,
+    /// Open windows, from the window list (titles shortened for menus).
+    windows: Vec<toplevels::Toplevel>,
     /// A press on a dock item: a click, or a drag once the pointer moves.
     drag: Option<Drag>,
     /// The pointer across the dock's row of icons (desk px).
@@ -121,7 +124,8 @@ struct Panel {
     launching: Vec<(String, Instant)>,
     last_frame: Instant,
     apps: Vec<App>,
-    running: Vec<bool>,
+    /// How many windows each dock app has open (0 or 1 without the window list).
+    running: Vec<usize>,
     /// The compositor's window list, when it has one (Brasa's does).
     toplevels: Option<std::sync::Arc<toplevels::Toplevels>>,
     /// The bar: the focused window's app name ("Desktop" when none), and
@@ -129,6 +133,13 @@ struct Panel {
     app_name: String,
     app_names: std::collections::HashMap<String, String>,
     hovered: Option<usize>,
+    /// The window previews over an app's icon, while open; the icon the
+    /// pointer rests on (and since when), to open them; the pictures.
+    strip: Option<strip::Strip>,
+    strip_hover: Option<(usize, Instant)>,
+    pictures: std::collections::HashMap<u64, strip::Picture>,
+    /// The size last asked for while the previews were open.
+    strip_size: Option<(u32, u32)>,
     /// The dock's gap under it (KINDLING_DOCK_MARGIN), and how far it has
     /// slid out of the way: 0 shown, 1 hidden below the screen's edge
     /// (while the focused window is maximised or full screen).
@@ -206,6 +217,18 @@ enum Message {
     CloseContext,
     OpenFromMenu(usize),
     Pin(usize, bool),
+    /// From an app's dock menu: another window, one of its desktop actions,
+    /// one of its windows to the front, close all its windows.
+    NewWindow(usize),
+    RunAction(usize, usize),
+    FocusWindow(u64),
+    CloseWindows(usize),
+    /// The window previews: their timer, the pointer over them, a window
+    /// picked, a window's close button.
+    StripTick,
+    StripPointer(bool),
+    PickWindow(u64),
+    CloseWindow(u64),
     /// A frame of motion.
     Frame,
     /// The pointer came onto the dock (true) or left it.
@@ -309,6 +332,16 @@ fn main() -> Result<(), iced_layershell::Error> {
     if std::env::args().nth(1).as_deref() == Some("apps") {
         return app_menu::run(base_settings(), size_mode);
     }
+    // For checking window pictures: `preview-dump <app id part> <file.ppm>`
+    // saves the dock's picture of the first such window and quits.
+    if std::env::args().nth(1).as_deref() == Some("preview-dump") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let (Some(app), Some(out)) = (args.first(), args.get(1)) else {
+            eprintln!("usage: kindling-panel-test preview-dump <app id part> <file.ppm>");
+            std::process::exit(2);
+        };
+        std::process::exit(toplevels::dump_preview(app, out));
+    }
     // Clipboard history (Super+V), also its own program (clipboard.rs).
     if std::env::args().nth(1).as_deref() == Some("clipboard") {
         return clipboard::run(base_settings(), size_mode);
@@ -386,7 +419,7 @@ fn main() -> Result<(), iced_layershell::Error> {
 
     application(
         move || {
-            let running = apps::running(&dock_apps);
+            let running = apps::running(&dock_apps).into_iter().map(usize::from).collect();
             let toplevels = if matches!(part, Part::Dock | Part::Bar) { toplevels::Toplevels::connect().map(std::sync::Arc::new) } else { None };
             let look = kindling::appearance::Follow::new();
             Panel {
@@ -410,10 +443,15 @@ fn main() -> Result<(), iced_layershell::Error> {
                 last_frame: Instant::now(),
                 apps: dock_apps.clone(),
                 running,
+                windows: Vec::new(),
                 toplevels,
                 app_name: "Desktop".into(),
                 app_names: Default::default(),
                 hovered: None,
+                strip: None,
+                strip_hover: None,
+                pictures: std::collections::HashMap::new(),
+                strip_size: None,
                 dock_margin,
                 dock_hide: kindling::motion::SpringState::new(DOCK_HIDE_SPRING, 0.0),
                 dock_margin_set: 0,
@@ -486,7 +524,14 @@ fn main() -> Result<(), iced_layershell::Error> {
                 iced::Subscription::run(notification_events),
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
             ]),
-            Part::Dock => iced::Subscription::batch([tick, iced::event::listen_with(dock_pointer)]),
+            Part::Dock => {
+                let strip = if state.strip.is_some() || state.strip_hover.is_some() {
+                    iced::time::every(strip::REFRESH).map(|_| Message::StripTick)
+                } else {
+                    iced::Subscription::none()
+                };
+                iced::Subscription::batch([tick, iced::event::listen_with(dock_pointer), strip])
+            }
             _ => tick,
         };
         // Frames only while something moves.
@@ -588,6 +633,7 @@ fn animating(panel: &Panel) -> bool {
         || panel.dock_offsets.iter().any(moving)
         || moving(&panel.menu_size)
         || panel.menu_entrance.is_some_and(|e| e.running(Duration::ZERO))
+        || panel.strip.as_ref().is_some_and(|s| s.opened.running(Duration::from_millis(25 * strip::MAX_CARDS as u64)))
         || !panel.dock_hide.is_settled(0.01)
 }
 
@@ -627,7 +673,7 @@ fn bounce(t: Duration) -> f32 {
 fn settle_launches(panel: &mut Panel) {
     let (apps, running) = (&panel.apps, &panel.running);
     panel.launching.retain(|(key, since)| {
-        let has_window = apps.iter().zip(running).any(|(a, r)| *r && launch_key(a) == *key);
+        let has_window = apps.iter().zip(running).any(|(a, r)| *r > 0 && launch_key(a) == *key);
         !has_window && since.elapsed() < LAUNCH_LIMIT
     });
 }
@@ -696,6 +742,7 @@ fn dock_should_hide(panel: &Panel) -> bool {
     });
     let in_use = panel.dock_pointer
         || panel.context.is_some()
+        || panel.strip.is_some()
         || panel.drag.is_some()
         || panel.dock_left.is_some_and(|t| t.elapsed() < DOCK_HIDE_DELAY);
     fills && !in_use
@@ -718,8 +765,9 @@ fn dock_hide_margin(panel: &Panel) -> i32 {
     let p = panel.dock_hide.position.clamp(0.0, 1.0);
     (hidden as f32 * p).round() as i32
 }
-const DOCK_MENU_HEIGHT: f32 = 270.0;
-const DOCK_MENU_WIDTH: f32 = 200.0;
+const DOCK_MENU_WIDTH: f32 = 240.0;
+/// The most windows an app's dock menu lists.
+const DOCK_MENU_WINDOWS: usize = 8;
 
 /// Where app `i` starts along the dock's row (after the app-menu button).
 fn dock_slot_x(i: usize) -> f32 {
@@ -729,10 +777,14 @@ fn dock_slot_x(i: usize) -> f32 {
 /// The dock's apps again (kept ones, then others with windows), and its
 /// surface resized when their number changed or `resize` asks.
 fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
+    panel.windows = panel.toplevels.as_ref().map(|t| t.list()).unwrap_or_default();
+    for w in &mut panel.windows {
+        w.title = short_title(&w.title);
+    }
     let (apps, running) = match &panel.toplevels {
         Some(t) => apps::with_windows(&panel.pinned, &t.list()),
         None => {
-            let running = apps::running(&panel.pinned);
+            let running = apps::running(&panel.pinned).into_iter().map(usize::from).collect();
             (panel.pinned.clone(), running)
         }
     };
@@ -743,16 +795,126 @@ fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
     if panel.context.is_some_and(|i| i >= panel.apps.len()) {
         panel.context = None;
     }
+    // The previews go when their app has no windows left.
+    if panel.strip.as_ref().is_some_and(|s| panel.running.get(s.app).is_none_or(|n| *n == 0)) {
+        panel.strip = None;
+        panel.pictures.clear();
+    }
+    // While they're open the dock's surface is tall and wide enough for them.
+    let strip_size = panel.strip.as_ref().filter(|_| panel.context.is_none()).map(|s| {
+        let scale = panel.size_mode.scale();
+        let (sw, sh) = strip::size(panel.running.get(s.app).copied().unwrap_or(1));
+        let w = (dock_width(panel.apps.len()).max(sw) * scale).round() as u32;
+        (w, dock_surface_height(panel) as u32 + (sh * scale).round() as u32)
+    });
+    if strip_size != panel.strip_size {
+        panel.strip_size = strip_size;
+        if let Some(size) = strip_size {
+            return Task::done(Message::AnchorSizeChange(Anchor::Bottom, size));
+        }
+        if panel.context.is_none() {
+            let scale = panel.size_mode.scale();
+            let w = (dock_width(panel.apps.len()) * scale).round() as u32;
+            return Task::done(Message::AnchorSizeChange(Anchor::Bottom, (w, dock_surface_height(panel) as u32)));
+        }
+    }
     if changed || resize {
         if panel.context.is_some() {
             // The whole screen while an item's menu is open (see dock()).
             return Task::done(Message::AnchorSizeChange(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right, (0, 0)));
+        }
+        if let Some(size) = strip_size {
+            return Task::done(Message::AnchorSizeChange(Anchor::Bottom, size));
         }
         let scale = panel.size_mode.scale();
         let w = (dock_width(panel.apps.len()) * scale).round() as u32;
         return Task::done(Message::AnchorSizeChange(Anchor::Bottom, (w, dock_surface_height(panel) as u32)));
     }
     Task::none()
+}
+
+/// Open the window previews over a dock app's icon.
+fn open_strip(panel: &mut Panel, app: usize) -> Task<Message> {
+    panel.strip = Some(strip::Strip::open(app));
+    panel.strip_hover = None;
+    request_pictures(panel);
+    refresh_dock(panel, false)
+}
+
+/// Ask for new pictures of the previewed app's windows, and take in those
+/// that came since last time.
+fn request_pictures(panel: &mut Panel) {
+    let (Some(s), Some(t)) = (&panel.strip, &panel.toplevels) else { return };
+    let Some(app) = panel.apps.get(s.app) else { return };
+    let ids: Vec<u64> = panel.windows.iter().filter(|w| app.matches(&w.app_id)).take(strip::MAX_CARDS).map(|w| w.id).collect();
+    for id in &ids {
+        t.request_preview(*id, strip::PICTURE_SIZE);
+        if let Some(p) = t.preview(*id) {
+            if panel.pictures.get(id).is_none_or(|have| have.generation != p.generation) {
+                let handle = iced::widget::image::Handle::from_rgba(p.width, p.height, (*p.rgba).clone());
+                panel.pictures.insert(*id, strip::Picture { generation: p.generation, handle });
+            }
+        }
+    }
+    // Pictures of windows no longer shown go.
+    panel.pictures.retain(|id, _| ids.contains(id));
+}
+
+/// The previews' timer: open them once the pointer has rested on an icon,
+/// close them a moment after it has left the icon and them, and keep their
+/// pictures coming.
+fn strip_tick(panel: &mut Panel) -> Task<Message> {
+    if panel.strip.is_none() {
+        if let Some((i, since)) = panel.strip_hover {
+            let ready = panel.hovered == Some(i) && since.elapsed() >= strip::HOVER_DELAY && panel.context.is_none() && panel.drag.is_none_or(|d| !d.moved);
+            if ready && panel.running.get(i).is_some_and(|n| *n > 0) {
+                return open_strip(panel, i);
+            }
+        }
+        return Task::none();
+    }
+    let hovered = panel.hovered;
+    if let Some(s) = &mut panel.strip {
+        if s.pointer || hovered == Some(s.app) {
+            s.left = None;
+        } else if s.left.get_or_insert_with(Instant::now).elapsed() >= strip::LEAVE_DELAY {
+            panel.strip = None;
+            panel.pictures.clear();
+            return refresh_dock(panel, false);
+        }
+    }
+    request_pictures(panel);
+    Task::none()
+}
+
+/// Where a dock app's icon's middle is, in a dock surface `width` wide
+/// (the dock centred in it).
+fn icon_center(panel: &Panel, i: usize, width: f32) -> f32 {
+    let dock_w = dock_width(panel.apps.len());
+    let row_w = dock_slot_x(panel.apps.len()) - space::XS;
+    (width - dock_w) / 2.0 + (dock_w - row_w) / 2.0 + dock_slot_x(i) + kindling::dock_icon::HOVER / 2.0
+}
+
+/// A window title short enough for a menu row.
+fn short_title(title: &str) -> String {
+    const MAX: usize = 26;
+    let title = title.trim();
+    if title.is_empty() {
+        return "Untitled window".into();
+    }
+    match title.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", title[..cut].trim_end()),
+        None => title.to_string(),
+    }
+}
+
+/// Start a command from a desktop file (the app's own, or one of its actions).
+fn start_command(exec: &[String]) {
+    if let Some((cmd, args)) = exec.split_first() {
+        if let Err(e) = apps::start(cmd, args) {
+            eprintln!("kindling: could not start {cmd}: {e}");
+        }
+    }
 }
 
 /// Extra space between the app-menu button and the apps.
@@ -851,9 +1013,10 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::Launch(i) => {
             if let Some(app) = panel.apps.get(i) {
-                // A running app comes to the front (or back from minimised);
-                // otherwise it starts.
-                if panel.toplevels.as_ref().is_some_and(|t| t.activate(|id| app.matches(id))) {
+                // A running app: its window in front goes down to the dock,
+                // another comes to the front (or back from minimised).
+                // Otherwise it starts.
+                if panel.toplevels.as_ref().is_some_and(|t| t.click(|id| app.matches(id))) {
                     return Task::none();
                 }
                 if let Some((cmd, args)) = app.exec.split_first() {
@@ -1271,12 +1434,23 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     // The dock's own save isn't news to it.
                     panel.dock_watch.changed();
                 } else {
-                    return Task::done(Message::Launch(drag.index));
+                    // An app with several windows: the previews, to pick one.
+                    if panel.running.get(drag.index).is_some_and(|n| *n > 1) {
+                        if panel.strip.as_ref().is_some_and(|s| s.app == drag.index) {
+                            return Task::none();
+                        }
+                        return open_strip(panel, drag.index);
+                    }
+                    panel.strip = None;
+                    panel.strip_hover = None;
+                    return Task::batch([refresh_dock(panel, false), Task::done(Message::Launch(drag.index))]);
                 }
             }
         }
         Message::Context(i) => {
             panel.drag = None;
+            panel.strip = None;
+            panel.strip_hover = None;
             panel.context = if panel.context == Some(i) { None } else { Some(i) };
             panel.menu_entrance = panel.context.map(|_| kindling::transform::Entrance::start(kindling::motion::duration::BASE, kindling::motion::Curve::Spring(kindling::motion::Spring::SNAPPY)));
             return refresh_dock(panel, true);
@@ -1287,6 +1461,36 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::CloseContext => {
             panel.context = None;
+            return refresh_dock(panel, true);
+        }
+        Message::NewWindow(i) => {
+            panel.context = None;
+            if let Some(app) = panel.apps.get(i) {
+                let exec = app.actions.iter().find(|a| a.is_new_window()).map_or(&app.exec, |a| &a.exec);
+                start_command(exec);
+            }
+            return refresh_dock(panel, true);
+        }
+        Message::RunAction(i, k) => {
+            panel.context = None;
+            if let Some(action) = panel.apps.get(i).and_then(|a| a.actions.get(k)) {
+                start_command(&action.exec);
+            }
+            return refresh_dock(panel, true);
+        }
+        Message::FocusWindow(id) => {
+            panel.context = None;
+            if let Some(t) = &panel.toplevels {
+                t.activate_window(id);
+            }
+            return refresh_dock(panel, true);
+        }
+        Message::CloseWindows(i) => {
+            panel.context = None;
+            if let (Some(app), Some(t)) = (panel.apps.get(i), &panel.toplevels) {
+                let ids: Vec<u64> = panel.windows.iter().filter(|w| app.matches(&w.app_id)).map(|w| w.id).collect();
+                t.close_windows(&ids);
+            }
             return refresh_dock(panel, true);
         }
         Message::Pin(i, keep) => {
@@ -1335,11 +1539,42 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Hover(i) => {
             panel.hovered = Some(i);
             fit_dock_motion(panel);
+            let has_windows = panel.running.get(i).is_some_and(|n| *n > 0);
+            if !has_windows || panel.context.is_some() {
+                panel.strip_hover = None;
+            } else if panel.strip.as_ref().is_some_and(|s| s.app != i) {
+                // Already showing previews: they follow the pointer at once.
+                return open_strip(panel, i);
+            } else if panel.strip_hover.is_none_or(|(h, _)| h != i) {
+                panel.strip_hover = Some((i, Instant::now()));
+            }
         }
         Message::Unhover(i) => {
             if panel.hovered == Some(i) {
                 panel.hovered = None;
                 fit_dock_motion(panel);
+            }
+            if panel.strip_hover.is_some_and(|(h, _)| h == i) {
+                panel.strip_hover = None;
+            }
+        }
+        Message::StripTick => return strip_tick(panel),
+        Message::StripPointer(on) => {
+            if let Some(s) = &mut panel.strip {
+                s.pointer = on;
+            }
+        }
+        Message::PickWindow(id) => {
+            if let Some(t) = &panel.toplevels {
+                t.activate_window(id);
+            }
+            panel.strip = None;
+            panel.strip_hover = None;
+            return refresh_dock(panel, false);
+        }
+        Message::CloseWindow(id) => {
+            if let Some(t) = &panel.toplevels {
+                t.close_windows(&[id]);
             }
         }
         _ => {}
@@ -1509,7 +1744,7 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     let items = panel.apps.iter().enumerate().fold(first, |r, (i, app)| {
         let size = panel.dock_sizes.get(i).map_or(kindling::dock_icon::REST, |s| s.position);
         let offset = panel.dock_offsets.get(i).map_or(0.0, |s| s.position);
-        let running = panel.running.get(i).copied().unwrap_or(false);
+        let running = panel.running.get(i).copied().unwrap_or(0);
         // Presses are handled here, not by a button, to tell a click (on
         // release) from a drag; right-click opens the item's menu.
         let item = iced::widget::mouse_area(kindling::dock_item_body(mode, app.icon(mode, size), running))
@@ -1545,6 +1780,22 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     // Without the menu, the dock sits at the bottom of its surface: for a
     // frame after the menu opens or closes the surface can be the whole
     // screen, and drawn at the top it flashed there.
+    // The window previews, over their app's icon.
+    if let (None, Some(s)) = (panel.context, &panel.strip) {
+        if let Some(app) = panel.apps.get(s.app) {
+            let windows: Vec<&toplevels::Toplevel> = panel.windows.iter().filter(|w| app.matches(&w.app_id)).collect();
+            if !windows.is_empty() {
+                let (strip_w, _) = strip::size(windows.len());
+                let width = dock_width(panel.apps.len()).max(strip_w);
+                let center = icon_center(panel, s.app, width);
+                let previews = strip::view(mode, s, &windows, &panel.pictures, app.icon(mode, 48.0), width, center);
+                // The previews take the room over the shelf (as the menu does).
+                let previews = iced::widget::container(previews).height(Length::Fill).align_bottom(Length::Fill);
+                let dock = iced::widget::container(iced::widget::column![previews, shelf]).width(width).height(Length::Fill);
+                return iced::widget::container(dock).center_x(Length::Fill).align_bottom(Length::Fill).into();
+            }
+        }
+    }
     let plain = |shelf| iced::widget::container(shelf).center_x(Length::Fill).align_bottom(Length::Fill).into();
     let Some(i) = panel.context else { return plain(shelf) };
     let Some(app) = panel.apps.get(i) else { return plain(shelf) };
@@ -1552,7 +1803,28 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     use kindling::components as k;
     let look = Look::new(mode, panel.size_mode);
     let kept = i < panel.pinned.len();
-    let mut entries = vec![k::menu_item(look, "Open", None, false, false, Message::OpenFromMenu(i)).into()];
+    let windows: Vec<&toplevels::Toplevel> = panel.windows.iter().filter(|w| app.matches(&w.app_id)).collect();
+    let mut entries: Vec<Element<'_, Message>> = Vec::new();
+    // Open, or another window: by the app's own "new window" action if it
+    // has one, else by starting it again (most apps then open a window).
+    if windows.is_empty() {
+        entries.push(k::menu_item(look, "Open", None, false, false, Message::OpenFromMenu(i)).into());
+    } else if !app.exec.is_empty() || app.actions.iter().any(|a| a.is_new_window()) {
+        entries.push(k::menu_item(look, "New window", None, false, false, Message::NewWindow(i)).into());
+    }
+    for (n, action) in app.actions.iter().enumerate().filter(|(_, a)| !a.is_new_window()) {
+        entries.push(k::menu_item(look, &action.name, None, false, false, Message::RunAction(i, n)).into());
+    }
+    // Its windows, the focused one ticked; at most eight.
+    if !windows.is_empty() {
+        entries.push(k::menu_separator(look));
+        for w in windows.iter().take(DOCK_MENU_WINDOWS) {
+            entries.push(k::menu_item(look, &w.title, None, w.activated && !w.minimized, false, Message::FocusWindow(w.id)).into());
+        }
+    }
+    if app.desktop.is_some() || !windows.is_empty() {
+        entries.push(k::menu_separator(look));
+    }
     if app.desktop.is_some() {
         entries.push(if kept {
             k::menu_item(look, "Remove from dock", None, false, false, Message::Pin(i, false)).into()
@@ -1560,9 +1832,13 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
             k::menu_item(look, "Keep in dock", None, false, false, Message::Pin(i, true)).into()
         });
     }
-    let width = dock_width(panel.apps.len());
-    let row_w = dock_slot_x(panel.apps.len()) - space::XS;
-    let center = (width - row_w) / 2.0 + dock_slot_x(i) + kindling::dock_icon::HOVER / 2.0;
+    if !windows.is_empty() {
+        let label = if windows.len() == 1 { "Close window" } else { "Close all windows" };
+        entries.push(k::menu_item(look, label, None, false, false, Message::CloseWindows(i)).into());
+    }
+    // As wide as the menu if the dock is narrower; the dock stays centred.
+    let width = dock_width(panel.apps.len()).max(DOCK_MENU_WIDTH);
+    let center = icon_center(panel, i, width);
     let left = (center - DOCK_MENU_WIDTH / 2.0).clamp(0.0, (width - DOCK_MENU_WIDTH).max(0.0));
     let p = panel.menu_entrance.map_or(1.0, |e| e.progress());
     let grown = kindling::transform::transform(k::menu(look, entries).width(DOCK_MENU_WIDTH)).scale(0.94 + 0.06 * p).offset(0.0, 6.0 * (1.0 - p));
@@ -1571,9 +1847,10 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End);
-    let dock = iced::widget::container(iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf])
-        .width(width)
-        .height(DOCK_MENU_HEIGHT + gap);
+    // The menu takes what room is left over the shelf, so the shelf is drawn
+    // whole even in the frame before the surface has grown for the menu
+    // (laid out first, the menu squeezed it there, and the dock flashed).
+    let dock = iced::widget::container(iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf]).width(width).height(Length::Fill);
     // While the menu is open the dock covers the whole screen, clear, so a
     // click anywhere else closes the menu (clicks outside a surface never
     // reach it).

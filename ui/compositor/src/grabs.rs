@@ -49,6 +49,8 @@ pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Brasa>,
     pub window: Window,
     pub initial_window_location: Point<i32, Logical>,
+    /// Where the window goes if let go now: a screen edge's snap zone.
+    pub snap: Option<crate::shell::Snap>,
 }
 
 macro_rules! forward_gestures {
@@ -89,7 +91,6 @@ macro_rules! forward_gestures {
         fn start_data(&self) -> &PointerGrabStartData<Brasa> {
             &self.start_data
         }
-        fn unset(&mut self, _data: &mut Brasa) {}
     };
 }
 
@@ -104,14 +105,26 @@ impl PointerGrab<Brasa> for MoveSurfaceGrab {
             new.y = new.y.max(top);
         }
         data.space.map_element(self.window.clone(), new, true);
+        // Against a screen edge: show where the window would go.
+        self.snap = crate::shell::snap_zone(data, event.location);
+        data.snap_preview = self.snap.map(|s| (s.area, self.window.clone()));
         data.queue_redraw_all();
     }
 
     fn button(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &ButtonEvent) {
         handle.button(data, event);
         if !handle.current_pressed().contains(&self.start_data.button) {
+            let snap = self.snap.take();
             handle.unset_grab(self, data, event.serial, event.time, true);
+            if let Some(snap) = snap {
+                crate::shell::snap(data, &self.window, snap);
+            }
         }
+    }
+
+    fn unset(&mut self, data: &mut Brasa) {
+        data.snap_preview = None;
+        data.queue_redraw_all();
     }
 
     forward_gestures!();
@@ -205,6 +218,8 @@ impl PointerGrab<Brasa> for ResizeSurfaceGrab {
             });
         }
     }
+
+    fn unset(&mut self, _data: &mut Brasa) {}
 
     forward_gestures!();
 }

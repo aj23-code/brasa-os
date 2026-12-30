@@ -52,6 +52,9 @@ pub struct WindowData {
     /// placed at): if the app then changes size, it is centred again. Cleared
     /// once the user moves or resizes it.
     pub auto_placed: Option<Size<i32, Logical>>,
+    /// Snapped to half its screen (dragged against a side), with `restore`
+    /// holding where it was before.
+    pub tiled: bool,
     /// Minimised, and where it was when it was.
     pub minimized: bool,
     pub minimized_at: Option<Point<i32, Logical>>,
@@ -475,7 +478,11 @@ pub fn set_maximized(state: &mut Brasa, window: &Window, maximize: bool) {
         let current = state.space.element_geometry(window);
         WindowData::with(window, |d| {
             d.maximized = true;
-            d.restore = current;
+            // A snapped window keeps where it was before it was snapped.
+            if !d.tiled {
+                d.restore = current;
+            }
+            d.tiled = false;
             d.title_dirty = true;
         });
         fit_maximized(state, window);
@@ -510,6 +517,115 @@ fn fit_maximized(state: &mut Brasa, window: &Window) {
     });
     toplevel.send_pending_configure();
     state.space.map_element(window.clone(), (area.loc.x, area.loc.y + top), true);
+}
+
+/// A window dragged against a screen edge: which edge, and the area it
+/// would fill (the usable area, or its left or right half).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snap {
+    pub edge: SnapEdge,
+    pub area: Rectangle<i32, Logical>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapEdge {
+    Left,
+    Right,
+    Top,
+}
+
+/// How close (logical px) the pointer must come to a screen's edge.
+const SNAP_REACH: f64 = 4.0;
+
+/// How close (logical px) the pointer must come to an edge another screen
+/// continues past: wider, since the pointer doesn't stop there.
+const SNAP_REACH_SHARED: f64 = 12.0;
+
+/// The snap zone under the pointer: a screen's left or right edge fills that
+/// half of that screen, its top maximises. Edges another screen continues
+/// past snap too, within a wider band: let go there to snap, keep going to
+/// move the window across.
+pub fn snap_zone(state: &Brasa, p: Point<f64, Logical>) -> Option<Snap> {
+    if state.config.mode == ShellMode::Kiosk {
+        return None;
+    }
+    let output = state.space.output_under(p).next()?.clone();
+    let geo = state.space.output_geometry(&output)?;
+    let area = usable_area(state, &output);
+    let open_beyond = |x: f64, y: f64| state.space.output_under(Point::from((x, y))).next().is_none();
+    let reach = |open: bool| if open { SNAP_REACH } else { SNAP_REACH_SHARED };
+    let (left, right) = (geo.loc.x as f64, (geo.loc.x + geo.size.w) as f64);
+    let edge = if p.x <= left + reach(open_beyond(left - 2.0, p.y)) {
+        SnapEdge::Left
+    } else if p.x >= right - 1.0 - reach(open_beyond(right + 1.0, p.y)) {
+        SnapEdge::Right
+    } else if p.y <= area.loc.y as f64 + reach(open_beyond(p.x, geo.loc.y as f64 - 2.0)) {
+        SnapEdge::Top
+    } else {
+        return None;
+    };
+    Some(Snap { edge, area: snap_area(area, edge) })
+}
+
+/// The part of a usable area an edge's snap fills.
+pub fn snap_area(area: Rectangle<i32, Logical>, edge: SnapEdge) -> Rectangle<i32, Logical> {
+    let half = area.size.w / 2;
+    match edge {
+        SnapEdge::Left => Rectangle::new(area.loc, Size::from((half, area.size.h))),
+        SnapEdge::Right => Rectangle::new(Point::from((area.loc.x + half, area.loc.y)), Size::from((area.size.w - half, area.size.h))),
+        SnapEdge::Top => area,
+    }
+}
+
+/// Let go in a snap zone: maximise, or fill that half of the screen.
+pub fn snap(state: &mut Brasa, window: &Window, snap: Snap) {
+    if snap.edge == SnapEdge::Top {
+        set_maximized(state, window, true);
+        return;
+    }
+    let Some(current) = state.space.element_geometry(window) else { return };
+    if let Some(loc) = state.space.element_location(window) {
+        let from = crate::render::frame_rect(window, loc).to_f64();
+        animate(state, window, crate::anim::Kind::Resize { from });
+    }
+    WindowData::with(window, |d| {
+        // Snapped again from one side to the other: still back to where it
+        // was before the first.
+        if !d.tiled {
+            d.restore = Some(current);
+        }
+        d.tiled = true;
+        d.auto_placed = None;
+        d.title_dirty = true;
+    });
+    let top = top_decoration_height(window);
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|s| s.size = Some(Size::from((snap.area.size.w, snap.area.size.h - top))));
+    toplevel.send_pending_configure();
+    state.space.map_element(window.clone(), (snap.area.loc.x, snap.area.loc.y + top), true);
+    state.queue_redraw_all();
+}
+
+/// Dragging a snapped window away: back to the size it had before, under
+/// the pointer at the same spot across its width.
+pub fn unsnap_under_pointer(state: &mut Brasa, window: &Window, pointer: Point<f64, Logical>) {
+    let Some(geo) = state.space.element_geometry(window) else { return };
+    let restore = WindowData::with(window, |d| {
+        d.tiled = false;
+        d.title_dirty = true;
+        d.restore.take()
+    });
+    let Some(r) = restore else { return };
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|s| s.size = Some(r.size));
+    toplevel.send_pending_configure();
+    let ratio = ((pointer.x - geo.loc.x as f64) / geo.size.w.max(1) as f64).clamp(0.0, 1.0);
+    let x = pointer.x - r.size.w as f64 * ratio;
+    state.space.map_element(window.clone(), (x as i32, geo.loc.y), true);
+}
+
+pub fn is_tiled(window: &Window) -> bool {
+    WindowData::with(window, |d| d.tiled)
 }
 
 /// Dragging a maximised window by its title bar: restore its size and keep the
@@ -780,5 +896,19 @@ pub fn keep_panels_on_main(state: &mut Brasa) {
     if moved {
         layers_changed(state, &main);
         state.queue_redraw_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snaps_fill_halves_and_the_whole_usable_area() {
+        let area = Rectangle::new(Point::from((100, 40)), Size::from((1921, 1000)));
+        assert_eq!(snap_area(area, SnapEdge::Left), Rectangle::new(Point::from((100, 40)), Size::from((960, 1000))));
+        // The odd pixel goes to the right half, so the halves meet exactly.
+        assert_eq!(snap_area(area, SnapEdge::Right), Rectangle::new(Point::from((1060, 40)), Size::from((961, 1000))));
+        assert_eq!(snap_area(area, SnapEdge::Top), area);
     }
 }

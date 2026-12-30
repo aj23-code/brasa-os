@@ -466,6 +466,9 @@ pub struct Scene<'a> {
     /// windows fading out.
     pub minimizing: &'a [Window],
     pub closing: &'a [crate::anim::Closing],
+    /// Where a dragged window would snap (global) and the window, drawn
+    /// there under it.
+    pub snap: Option<(Rectangle<i32, Logical>, Window)>,
 }
 
 /// Maps a window's clip rectangle the way its motion maps it: scaled about
@@ -612,6 +615,15 @@ pub fn snapshot(renderer: &mut GlesRenderer, theme: &Theme, window: &Window, fra
     Some(texture)
 }
 
+/// A window's pieces for the dock's preview of it: the whole frame (title
+/// bar, rounded corners, no shadow) with its top left at the corner of a
+/// `size` picture, at `scale` picture pixels per logical pixel.
+pub fn preview_parts(renderer: &mut GlesRenderer, theme: &Theme, window: &Window, scale: f64, size: Size<i32, Physical>) -> Vec<WindowElement> {
+    let shaders = Shaders::get(renderer);
+    let top = shell::top_decoration_height(window);
+    window_parts(renderer, &shaders, theme, window, Point::from((0, top)), Scale::from(scale), size, 1.0, None)
+}
+
 pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, output: &Output) -> Vec<OutputElement> {
     let mut elements: Vec<OutputElement> = Vec::new();
     let Some(output_geo) = scene.space.output_geometry(output) else { return elements };
@@ -719,7 +731,12 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
         elements.extend(moved_window(renderer, &shaders, scene.theme, window, loc, output_geo.loc, scale, output_size, frame, target, alpha));
     }
 
-    for window in windows.iter().rev() {
+    let mut snap_parts: Vec<OutputElement> = scene.snap.as_ref().and_then(|(zone, _)| snap_panel(&shaders, scene.theme, *zone, output_geo)).into_iter().collect();
+    for (n, window) in windows.iter().rev().enumerate() {
+        // The snap zone, under the window being dragged (the top one).
+        if n == 1 {
+            elements.append(&mut snap_parts);
+        }
         let Some(loc) = scene.space.element_location(window) else { continue };
         let geo = window.geometry();
         let window_rect = Rectangle::new(loc - output_geo.loc, geo.size);
@@ -761,6 +778,8 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
         }
     }
 
+    // (Not yet placed when the dragged window is the only one here.)
+    elements.append(&mut snap_parts);
     elements.extend(layer_elements(renderer, Layer::Bottom));
     elements.extend(layer_elements(renderer, Layer::Background));
 
@@ -867,6 +886,44 @@ fn shadow_element(window: &Window, shaders: &Shaders, theme: &Theme, frame: Rect
 }
 
 pub type ShadowKey = (Rectangle<i32, Logical>, i32, bool);
+
+thread_local! {
+    /// The snap zone's element, kept while the zone stays put so it isn't
+    /// redrawn every frame of the drag.
+    static SNAP_ELEMENT: std::cell::RefCell<Option<(Rectangle<i32, Logical>, PixelShaderElement)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The snap zone on this output: a rounded panel in the accent colour, a
+/// little inset from the area the dragged window will fill. Drawn with the
+/// shadow shader, with no blur and no cut-out.
+fn snap_panel(shaders: &Option<Shaders>, theme: &Theme, zone: Rectangle<i32, Logical>, output_geo: Rectangle<i32, Logical>) -> Option<OutputElement> {
+    let s = shaders.as_ref()?;
+    let local = zone.intersection(output_geo)?;
+    const INSET: i32 = 8;
+    let area = Rectangle::new(local.loc - output_geo.loc + Point::from((INSET, INSET)), Size::from(((local.size.w - 2 * INSET).max(1), (local.size.h - 2 * INSET).max(1))));
+    let accent = theme.mode.palette().accent.fill;
+    let c = premul([accent.r, accent.g, accent.b, 0.28]);
+    let element = SNAP_ELEMENT.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        match &*cell {
+            Some((key, e)) if *key == area => e.clone(),
+            _ => {
+                let uniforms = vec![
+                    Uniform::new("shadow_rect", (0.0f32, 0.0f32, area.size.w as f32, area.size.h as f32)),
+                    // Nothing cut out: the "window" is far away.
+                    Uniform::new("window_rect", (-100000.0f32, -100000.0f32, 1.0f32, 1.0f32)),
+                    Uniform::new("corner", theme.corner_radius + 4.0),
+                    Uniform::new("blur", 1.0f32),
+                    Uniform::new("shadow_color", (c[0], c[1], c[2], c[3])),
+                ];
+                let e = PixelShaderElement::new(s.shadow.clone(), area, None, 1.0, uniforms, Kind::Unspecified);
+                *cell = Some((area, e.clone()));
+                e
+            }
+        }
+    });
+    Some(OutputElement::Shader(element))
+}
 
 /// The clear colour behind everything: Kindling's base surface.
 pub fn clear_color(theme: &Theme) -> [f32; 4] {

@@ -40,6 +40,28 @@ pub struct App {
     /// Names a window of this app may report as its app id: the desktop-file
     /// id, its StartupWMClass and the program name.
     pub ids: Vec<String>,
+    /// The shortcuts its desktop file offers ("New Private Window"), for the
+    /// dock's menu.
+    pub actions: Vec<Action>,
+}
+
+/// One of an app's desktop actions ([Desktop Action ...]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    /// Its id in the desktop file ("new-window").
+    pub id: String,
+    pub name: String,
+    pub exec: Vec<String>,
+}
+
+impl Action {
+    /// Whether it opens another window of the app, which the dock's menu
+    /// offers as "New window" (and doesn't list twice).
+    pub fn is_new_window(&self) -> bool {
+        let id = self.id.to_lowercase().replace(['_', ' '], "-");
+        let name = self.name.to_lowercase();
+        id == "new-window" || id == "newwindow" || name == "new window" || name == "open a new window"
+    }
 }
 
 impl AppIcon {
@@ -115,6 +137,7 @@ struct Desktop {
     not_in: Vec<String>,
     /// GenericName, Comment and Keywords, for searching.
     about: String,
+    actions: Vec<Action>,
 }
 
 fn read_desktop(id: &str) -> Option<Desktop> {
@@ -124,8 +147,17 @@ fn read_desktop(id: &str) -> Option<Desktop> {
     parse_desktop(&text)
 }
 
+/// An Exec line as a command: field codes (%U, %f) dropped.
+fn exec_words(v: &str) -> Vec<String> {
+    v.split_whitespace().filter(|a| !a.starts_with('%')).map(str::to_string).collect()
+}
+
 fn parse_desktop(text: &str) -> Option<Desktop> {
     let mut in_entry = false;
+    // The [Desktop Action id] section being read, and those read.
+    let mut in_action: Option<usize> = None;
+    let mut actions: Vec<Action> = Vec::new();
+    let mut listed: Option<Vec<String>> = None;
     let (mut exec, mut icon, mut wm_class, mut name) = (None, None, None, None);
     let mut hidden = false;
     let mut about = String::new();
@@ -135,6 +167,22 @@ fn parse_desktop(text: &str) -> Option<Desktop> {
         let line = line.trim();
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
+            in_action = line.strip_prefix("[Desktop Action ").and_then(|r| r.strip_suffix(']')).map(|id| {
+                actions.push(Action { id: id.to_string(), name: String::new(), exec: Vec::new() });
+                actions.len() - 1
+            });
+            continue;
+        }
+        if let Some(i) = in_action {
+            if let Some(v) = line.strip_prefix("Name=") {
+                if actions[i].name.is_empty() {
+                    actions[i].name = v.to_string();
+                }
+            } else if let Some(v) = line.strip_prefix("Exec=") {
+                if actions[i].exec.is_empty() {
+                    actions[i].exec = exec_words(v);
+                }
+            }
             continue;
         }
         if !in_entry {
@@ -143,12 +191,9 @@ fn parse_desktop(text: &str) -> Option<Desktop> {
         if let Some(v) = line.strip_prefix("Name=") {
             name.get_or_insert_with(|| v.to_string());
         } else if let Some(v) = line.strip_prefix("Exec=") {
-            exec.get_or_insert_with(|| {
-                v.split_whitespace()
-                    .filter(|a| !a.starts_with('%'))
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            });
+            exec.get_or_insert_with(|| exec_words(v));
+        } else if let Some(v) = line.strip_prefix("Actions=") {
+            listed = Some(list(v));
         } else if let Some(v) = line.strip_prefix("Icon=") {
             icon.get_or_insert_with(|| v.to_string());
         } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
@@ -166,7 +211,15 @@ fn parse_desktop(text: &str) -> Option<Desktop> {
             about.push_str(&v.replace(';', " "));
         }
     }
-    Some(Desktop { name: name.unwrap_or_default(), exec: exec?, icon: icon.unwrap_or_default(), wm_class, hidden, only_in, not_in, about })
+    // Only the actions the entry lists, in its order, and only usable ones.
+    let actions = listed
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| actions.iter().find(|a| &a.id == id))
+        .filter(|a| !a.name.is_empty() && !a.exec.is_empty())
+        .cloned()
+        .collect();
+    Some(Desktop { name: name.unwrap_or_default(), exec: exec?, icon: icon.unwrap_or_default(), wm_class, hidden, only_in, not_in, about, actions })
 }
 
 fn app_from_desktop(id: &str) -> Option<App> {
@@ -176,7 +229,7 @@ fn app_from_desktop(id: &str) -> Option<App> {
     if let Some(program) = d.exec.first().and_then(|c| Path::new(c).file_name()).map(|n| n.to_string_lossy().to_string()) {
         ids.push(program);
     }
-    Some(App { desktop: Some(id.to_string()), exec: d.exec, icon: find_icon(&d.icon), ids })
+    Some(App { desktop: Some(id.to_string()), exec: d.exec, icon: find_icon(&d.icon), ids, actions: d.actions })
 }
 
 /// The dock entry for a window whose app isn't pinned: from its desktop file
@@ -184,7 +237,7 @@ fn app_from_desktop(id: &str) -> Option<App> {
 pub fn app_for_window(app_id: &str) -> App {
     app_from_desktop(&format!("{app_id}.desktop"))
         .or_else(|| app_from_desktop(&format!("{}.desktop", app_id.to_lowercase())))
-        .unwrap_or_else(|| App { desktop: None, exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()] })
+        .unwrap_or_else(|| App { desktop: None, exec: Vec::new(), icon: find_icon(app_id), ids: vec![app_id.to_string()], actions: Vec::new() })
 }
 
 /// The name to show for a window's app: its desktop file's Name, else the app
@@ -376,7 +429,7 @@ pub fn all_apps() -> Vec<Listed> {
             let search = format!("{} {}", d.name, d.about).to_lowercase();
             let mut ids = vec![id.trim_end_matches(".desktop").to_string()];
             ids.extend(d.wm_class);
-            list.push(Listed { name: d.name, app: App { desktop: Some(id.clone()), exec: d.exec, icon: find_icon(&d.icon), ids }, search });
+            list.push(Listed { name: d.name, app: App { desktop: Some(id.clone()), exec: d.exec, icon: find_icon(&d.icon), ids, actions: d.actions }, search });
         }
     }
     list.sort_by_key(|l| l.name.to_lowercase());
@@ -435,15 +488,15 @@ pub fn set_pinned(desktop: &str, keep: bool) {
 
 /// Pinned apps, then one entry for each other app with a window open, and
 /// which of them are running.
-pub fn with_windows(pinned: &[App], windows: &[crate::toplevels::Toplevel]) -> (Vec<App>, Vec<bool>) {
+pub fn with_windows(pinned: &[App], windows: &[crate::toplevels::Toplevel]) -> (Vec<App>, Vec<usize>) {
     let mut apps: Vec<App> = pinned.to_vec();
     for w in windows {
         if !w.app_id.is_empty() && !apps.iter().any(|a| a.matches(&w.app_id)) {
             apps.push(app_for_window(&w.app_id));
         }
     }
-    let running = apps.iter().map(|a| windows.iter().any(|w| a.matches(&w.app_id))).collect();
-    (apps, running)
+    let counts = apps.iter().map(|a| windows.iter().filter(|w| a.matches(&w.app_id)).count()).collect();
+    (apps, counts)
 }
 
 /// Start an app. When the panel runs as a systemd service (the Brasa session
@@ -503,6 +556,18 @@ mod name_tests {
 
     #[test]
     fn desktop_files_hide_and_search() {
+        let firefox = parse_desktop(
+            "[Desktop Entry]\nName=Firefox\nExec=firefox %u\nActions=new-window;new-private-window;gone;\n\n\
+             [Desktop Action new-private-window]\nName=New Private Window\nExec=firefox --private-window %u\n\n\
+             [Desktop Action new-window]\nName=New Window\nExec=firefox --new-window %u\n\n\
+             [Desktop Action unlisted]\nName=Unlisted\nExec=firefox -x\n",
+        )
+        .unwrap();
+        assert_eq!(firefox.exec, ["firefox"]);
+        let names: Vec<&str> = firefox.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["New Window", "New Private Window"]);
+        assert_eq!(firefox.actions[1].exec, ["firefox", "--private-window"]);
+        assert!(firefox.actions[0].is_new_window() && !firefox.actions[1].is_new_window());
         let shown = parse_desktop("[Desktop Entry]\nType=Application\nName=Files\nExec=files %U\nKeywords=folder;explorer;\n").unwrap();
         assert!(shown.shown_on(&["Brasa"]));
         assert_eq!(shown.exec, ["files"]);

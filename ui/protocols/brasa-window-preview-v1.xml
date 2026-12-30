@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="brasa_window_preview_v1">
+  <copyright>
+    Brasa. Same licence as the rest of Brasa's UI.
+  </copyright>
+  <description summary="small live pictures of windows, for the dock">
+    Brasa's own protocol: the dock asks for a small picture of a window it
+    knows from wlr-foreign-toplevel-management, to show above its icon. The
+    compositor draws the whole window (title bar and rounded corners, no
+    shadow) scaled to fit the size asked for, into a shared-memory buffer the
+    client gives it; where the window isn't (its corners) is clear.
+  </description>
+
+  <interface name="brasa_window_preview_manager_v1" version="1">
+    <request name="capture">
+      <description summary="ask for a picture of a window">
+        The frame gets a buffer event with the picture's size, or failed if
+        the window is gone. The picture fits inside max_width by max_height
+        buffer pixels and keeps the window's shape.
+      </description>
+      <arg name="frame" type="new_id" interface="brasa_window_preview_frame_v1"/>
+      <arg name="toplevel" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+      <arg name="max_width" type="uint"/>
+      <arg name="max_height" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="brasa_window_preview_frame_v1" version="1">
+    <event name="buffer">
+      <description summary="the buffer to make">
+        A wl_shm buffer, format argb8888 (premultiplied alpha), this size
+        and stride.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="stride" type="uint"/>
+    </event>
+    <request name="copy">
+      <description summary="draw the picture into this buffer"/>
+      <arg name="buffer" type="object" interface="wl_buffer"/>
+    </request>
+    <event name="ready">
+      <description summary="the picture is in the buffer"/>
+    </event>
+    <event name="failed">
+      <description summary="no picture: the window is gone or the buffer was wrong"/>
+    </event>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

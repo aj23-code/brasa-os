@@ -57,6 +57,11 @@ impl ForeignToplevelState {
         dh.create_global::<Brasa, ZwlrForeignToplevelManagerV1, ()>(VERSION, ());
         Self::default()
     }
+
+    /// The window a client's handle stands for (for the dock's previews).
+    pub fn window_for_handle(&self, handle: &ZwlrForeignToplevelHandleV1) -> Option<Window> {
+        self.entries.iter().find(|e| e.handles.contains(handle)).map(|e| e.window.clone())
+    }
 }
 
 fn snapshot(state: &Brasa, window: &Window) -> Snapshot {

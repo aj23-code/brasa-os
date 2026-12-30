@@ -134,6 +134,10 @@ pub struct Brasa {
     pub output_management: crate::output_management::OutputManagementState,
     /// Screen capture for screenshots and screen sharing (wlr-screencopy).
     pub screencopy: crate::screencopy::ScreencopyState,
+    /// The dock's live window pictures (Brasa's window-preview protocol).
+    pub window_preview: crate::window_preview::WindowPreviewState,
+    /// Where a window being dragged would snap to (drawn under it), if anywhere.
+    pub snap_preview: Option<(Rectangle<i32, Logical>, Window)>,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -205,6 +209,7 @@ impl Brasa {
         let (settings, settings_watch) = crate::settings::load();
         let output_management = crate::output_management::OutputManagementState::new(&dh);
         let screencopy = crate::screencopy::ScreencopyState::new(&dh);
+        let window_preview = crate::window_preview::WindowPreviewState::new(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         // The layouts chosen in Settings, else the session's.
@@ -268,6 +273,8 @@ impl Brasa {
             power_keys,
             output_management,
             screencopy,
+            window_preview,
+            snap_preview: None,
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),
@@ -831,10 +838,12 @@ impl Brasa {
         // under the pointer.
         if crate::shell::is_maximized(window) {
             crate::shell::unmaximize_under_pointer(self, window, pointer.current_location());
+        } else if crate::shell::is_tiled(window) {
+            crate::shell::unsnap_under_pointer(self, window, pointer.current_location());
         }
         let Some(initial) = self.space.element_location(window) else { return };
         WindowData::with(window, |d| d.auto_placed = None);
-        let grab = MoveSurfaceGrab { start_data, window: window.clone(), initial_window_location: initial };
+        let grab = MoveSurfaceGrab { start_data, window: window.clone(), initial_window_location: initial, snap: None };
         pointer.set_grab(self, grab, serial.unwrap_or_else(|| SERIAL_COUNTER.next_serial()), Focus::Clear);
     }
 

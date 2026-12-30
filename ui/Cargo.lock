@@ -530,6 +530,7 @@ dependencies = [
  "tiny-skia",
  "tracing",
  "tracing-subscriber",
+ "wayland-scanner",
  "xcursor",
 ]
 
@@ -2470,6 +2471,7 @@ dependencies = [
  "kindling",
  "wayland-client",
  "wayland-protocols-wlr",
+ "wayland-scanner",
 ]
 
 [[package]]

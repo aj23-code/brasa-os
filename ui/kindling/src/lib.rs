@@ -115,7 +115,7 @@ pub fn dock_item<'a, M: Clone + 'a>(
     on_enter: M,
     on_exit: M,
 ) -> Element<'a, M> {
-    let body = button(dock_item_body(mode, icon, running))
+    let body = button(dock_item_body(mode, icon, usize::from(running)))
         .padding(0)
         .on_press(on_press)
         .style(|_theme, _status| button::Style::default());
@@ -125,10 +125,13 @@ pub fn dock_item<'a, M: Clone + 'a>(
 /// A dock entry's look without its button, for a dock that handles presses
 /// itself (to tell a click from a drag): the icon in its fixed slot, and the
 /// running dot.
-pub fn dock_item_body<'a, M: 'a>(mode: Mode, icon: impl Into<Element<'a, M>>, running: bool) -> Element<'a, M> {
+/// `windows` is how many it has open: a dot for one, a short line for more.
+pub fn dock_item_body<'a, M: 'a>(mode: Mode, icon: impl Into<Element<'a, M>>, windows: usize) -> Element<'a, M> {
     let p = mode.palette();
+    let running = windows > 0;
     let dot_color = if running { p.text.primary } else { Color::TRANSPARENT };
-    let dot = container(Space::new().width(4).height(4)).style(move |_theme| container::Style {
+    let width = if windows > 1 { DOCK_LINE_WIDTH } else { 4.0 };
+    let dot = container(Space::new().width(width).height(4)).style(move |_theme| container::Style {
         background: Some(Background::Color(dot_color)),
         border: border::rounded(2),
         shadow: Shadow {
@@ -145,6 +148,9 @@ pub fn dock_item_body<'a, M: 'a>(mode: Mode, icon: impl Into<Element<'a, M>>, ru
         .align_y(Alignment::End);
     column![slot, dot].spacing(space::XS).align_x(Alignment::Center).into()
 }
+
+/// The mark under a dock app with more than one window.
+pub const DOCK_LINE_WIDTH: f32 = 14.0;
 
 /// A square tile button (44 px, the touch target). `accent` marks the primary one.
 /// Its corners are concentric with a panel padded `space::SM`. No longer used by the

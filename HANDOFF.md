@@ -49,6 +49,17 @@ Pushed in this round, from the user's first look at Brasa on real hardware:
   fix in the compositor: for a window shown again, wait for its second frame
   (at most about half a second). New windows open cleanly (checked with Files).
 - Still open: the general "clunky" feel (6).
+- Committed and pushed to main as a release, at the user's request
+  (2026-12-29, late): 8b1a7a9 (Steam fixes), d286444 (dock hiding, main
+  display, minimise fixes) and the dock previews and snapping below. All tried
+  on Blaze.
+- Tried on Blaze and working (2026-12-29, late): dock
+  click toggle, dot/line, the fuller icon menu, live window previews (new
+  protocol, ui/protocols; whole window shrunk into each card), snapping
+  windows to screen edges (including the edge between the two screens). See
+  CHANGELOG.
+- Ideas not done: hovering a preview card could highlight that window on
+  screen; the tray black flash above; the "clunky" feel.
 
 ## First job on Blaze: the dynamic link error
 
