@@ -103,6 +103,7 @@ icons! {
     Check => "check",
     ChevronRight => "caret-right",
     ChevronLeft => "caret-left",
+    ChevronDown => "caret-down",
     Microphone => "microphone",
     Brightness => "sun",
     Wired => "network",

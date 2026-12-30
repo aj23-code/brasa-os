@@ -51,6 +51,9 @@ enum Dropdown {
     Notifications,
     Clock,
     About,
+    /// A tray icon's menu (`Panel::tray_menu` says whose), and the drawer.
+    Tray,
+    TrayDrawer,
 }
 
 /// Height of the bar surface while a dropdown is open: room for the tallest
@@ -68,6 +71,7 @@ mod apps;
 mod hardware;
 mod popups;
 mod toplevels;
+mod tray;
 
 use apps::App;
 use services::{bluetooth, network, system};
@@ -111,6 +115,10 @@ struct Panel {
     dock_offsets: Vec<kindling::motion::SpringState>,
     menu_size: kindling::motion::SpringState,
     menu_entrance: Option<kindling::transform::Entrance>,
+    /// Apps started from the dock that have no window yet (by key), and
+    /// since when: their icons bounce until one shows, or for at most
+    /// LAUNCH_LIMIT.
+    launching: Vec<(String, Instant)>,
     last_frame: Instant,
     apps: Vec<App>,
     running: Vec<bool>,
@@ -135,6 +143,12 @@ struct Panel {
     note_icons: Vec<apps::AppIcon>,
     /// The slider position while dragging, ahead of PipeWire's answer.
     volume_drag: Option<f32>,
+    /// The tray: apps' background icons, their pictures, the icons kept
+    /// in the drawer (keys) and the open tray menu.
+    tray: services::tray::State,
+    tray_icons: Vec<apps::AppIcon>,
+    tray_drawer: Vec<String>,
+    tray_menu: Option<tray::Menu>,
     /// Notification popups, newest first, and the server behind them.
     popups: Vec<popups::Popup>,
     server: Option<services::notifications::Handle>,
@@ -242,6 +256,18 @@ enum Message {
     Month(i32),
     InputVolume(f32),
     InputVolumeRelease,
+    /// The tray: new icons; a click on one (by key) and whether the app
+    /// took it; its menu opened, read, an entry chosen, a submenu entered
+    /// or left; an icon moved to the drawer (true) or back to the bar.
+    Tray(services::tray::State),
+    TrayClick(String),
+    TrayClicked(String, bool),
+    TrayOpenMenu(String),
+    TrayMenuLoaded(String, Option<Vec<services::tray::MenuEntry>>),
+    TrayPick(i32),
+    TraySub(usize),
+    TrayBack,
+    TrayDrawer(String, bool),
 }
 
 /// Settings for each area, best first: Brasa Settings on its page (a command
@@ -363,6 +389,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 dock_offsets: Vec::new(),
                 menu_size: kindling::motion::SpringState::new(HOVER_SPRING, kindling::dock_icon::REST),
                 menu_entrance: None,
+                launching: Vec::new(),
                 last_frame: Instant::now(),
                 apps: dock_apps.clone(),
                 running,
@@ -380,6 +407,10 @@ fn main() -> Result<(), iced_layershell::Error> {
                 media: Default::default(),
                 notes: Default::default(),
                 note_icons: Vec::new(),
+                tray: Default::default(),
+                tray_icons: Vec::new(),
+                tray_drawer: Vec::new(),
+                tray_menu: None,
                 volume_drag: None,
                 popups: Vec::new(),
                 server: None,
@@ -418,7 +449,7 @@ fn main() -> Result<(), iced_layershell::Error> {
         let look = iced::time::every(Duration::from_secs(1)).map(|_| Message::Look);
         let parts = match state.part {
             Part::Bar => {
-                let mut subs = vec![tick, iced::Subscription::run(service_updates), iced::Subscription::run(bluetooth_agent)];
+                let mut subs = vec![tick, iced::Subscription::run(service_updates), iced::Subscription::run(bluetooth_agent), iced::Subscription::run(tray_updates)];
                 // Escape backs out of a prompt, or closes the open menu, while
                 // the bar has the keyboard.
                 if state.prompt.is_some() || state.dropdown.is_some() {
@@ -466,6 +497,12 @@ fn base_settings() -> Settings {
 fn service_updates() -> impl futures::Stream<Item = Message> {
     use futures::StreamExt;
     services::watch().map(Message::Service)
+}
+
+/// Apps' tray icons (the bar serves the tray's watcher).
+fn tray_updates() -> impl futures::Stream<Item = Message> {
+    use futures::StreamExt;
+    services::tray::watch().map(Message::Tray)
 }
 
 /// The Bluetooth pairing agent's questions.
@@ -522,11 +559,53 @@ fn spring_at(value: f32) -> kindling::motion::SpringState {
 /// Whether anything is still moving (frames are asked for only then).
 fn animating(panel: &Panel) -> bool {
     let moving = |s: &kindling::motion::SpringState| !s.is_settled(0.05);
-    panel.drag.is_some_and(|d| d.moved)
+    !panel.launching.is_empty()
+        || panel.drag.is_some_and(|d| d.moved)
         || panel.dock_sizes.iter().any(moving)
         || panel.dock_offsets.iter().any(moving)
         || moving(&panel.menu_size)
         || panel.menu_entrance.is_some_and(|e| e.running(Duration::ZERO))
+}
+
+/// The dragged icon stays under the pointer: set on every move and the
+/// moment it takes a new place, so it is never drawn a frame behind (one
+/// place off, which looked like a flicker).
+fn follow_pointer(panel: &mut Panel) {
+    if let Some(drag) = panel.drag.filter(|d| d.moved) {
+        let x = panel.pointer_x - dock_slot_x(drag.index) - kindling::dock_icon::HOVER / 2.0;
+        if let Some(o) = panel.dock_offsets.get_mut(drag.index) {
+            *o = spring_at(x);
+        }
+    }
+}
+
+/// Bounce a starting app's icon for at most this long (some, like Steam,
+/// update themselves before their first window).
+const LAUNCH_LIMIT: Duration = Duration::from_secs(45);
+
+/// What the dock knows a starting app by.
+fn launch_key(app: &App) -> String {
+    app.desktop.clone().or_else(|| app.exec.first().cloned()).unwrap_or_default()
+}
+
+/// How high a starting app's icon is, `t` into its launch: a hop every
+/// 0.7 s (up and down along a parabola, like a thrown ball), lower once it
+/// has gone on a while.
+fn bounce(t: Duration) -> f32 {
+    const HOP: f32 = 0.7;
+    let s = t.as_secs_f32();
+    let phase = (s % HOP) / HOP * 2.0 - 1.0;
+    let height = if s < 6.0 { 14.0 } else { 8.0 };
+    height * (1.0 - phase * phase)
+}
+
+/// Stop bouncing icons whose app has a window now, or has taken too long.
+fn settle_launches(panel: &mut Panel) {
+    let (apps, running) = (&panel.apps, &panel.running);
+    panel.launching.retain(|(key, since)| {
+        let has_window = apps.iter().zip(running).any(|(a, r)| *r && launch_key(a) == *key);
+        !has_window && since.elapsed() < LAUNCH_LIMIT
+    });
 }
 
 /// Give each dock icon its motion state, keeping those it had.
@@ -574,10 +653,13 @@ fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
         panel.context = None;
     }
     if changed || resize {
+        if panel.context.is_some() {
+            // The whole screen while an item's menu is open (see dock()).
+            return Task::done(Message::AnchorSizeChange(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right, (0, 0)));
+        }
         let scale = panel.size_mode.scale();
         let w = (dock_width(panel.apps.len()) * scale).round() as u32;
-        let h = if panel.context.is_some() { DOCK_MENU_HEIGHT } else { DOCK_HEIGHT };
-        return Task::done(Message::SizeChange((w, (h * scale).round() as u32)));
+        return Task::done(Message::AnchorSizeChange(Anchor::Bottom, (w, (DOCK_HEIGHT * scale).round() as u32)));
     }
     Task::none()
 }
@@ -598,6 +680,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         Message::Look => {
             if let Some(look) = panel.look.changed() {
                 panel.mode = look.mode;
+                refresh_tray_icons(panel);
                 // Brasa's app icons follow the accent colour: brasa-portal
                 // redraws them on the same change, so look them up again
                 // once it has.
@@ -669,7 +752,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                 }
             }
             if panel.part == Part::Dock {
-                return refresh_dock(panel, false);
+                let task = refresh_dock(panel, false);
+                settle_launches(panel);
+                return task;
             }
         }
         Message::Launch(i) => {
@@ -680,8 +765,13 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     return Task::none();
                 }
                 if let Some((cmd, args)) = app.exec.split_first() {
-                    if let Err(e) = apps::start(cmd, args) {
-                        eprintln!("kindling: could not start {cmd}: {e}");
+                    match apps::start(cmd, args) {
+                        Ok(()) => {
+                            let key = launch_key(app);
+                            panel.launching.retain(|(k, _)| *k != key);
+                            panel.launching.push((key, Instant::now()));
+                        }
+                        Err(e) => eprintln!("kindling: could not start {cmd}: {e}"),
                     }
                 }
             }
@@ -691,6 +781,74 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             return set_dropdown(panel, next);
         }
         Message::Close => return set_dropdown(panel, None),
+        Message::Tray(state) => {
+            panel.tray = state;
+            panel.tray_drawer = tray::drawer();
+            refresh_tray_icons(panel);
+            // Its app went away: its menu goes too.
+            if let Some(m) = &panel.tray_menu {
+                if !panel.tray.items.iter().any(|i| i.key() == m.key) && panel.dropdown == Some(Dropdown::Tray) {
+                    return set_dropdown(panel, None);
+                }
+            }
+        }
+        Message::TrayClick(key) => {
+            let Some(item) = panel.tray.items.iter().find(|i| i.key() == key) else { return Task::none() };
+            if tray::click_opens_menu(item) {
+                return update(panel, Message::TrayOpenMenu(key));
+            }
+            let (service, path) = (item.service.clone(), item.path.clone());
+            let closing = set_dropdown(panel, None);
+            return Task::batch([closing, Task::perform(services::tray::activate(service, path), move |r| Message::TrayClicked(key.clone(), r.is_ok()))]);
+        }
+        // An app with no click action: its menu instead.
+        Message::TrayClicked(key, false) => return update(panel, Message::TrayOpenMenu(key)),
+        Message::TrayClicked(_, true) => {}
+        Message::TrayOpenMenu(key) => {
+            let Some(item) = panel.tray.items.iter().find(|i| i.key() == key) else { return Task::none() };
+            let target = item.menu.clone().map(|m| (item.service.clone(), m));
+            panel.tray_menu = Some(tray::Menu::new(key.clone()));
+            let opening = set_dropdown(panel, Some(Dropdown::Tray));
+            let Some((service, menu)) = target else {
+                // No menu of its own: only Brasa's entries.
+                if let Some(m) = &mut panel.tray_menu {
+                    m.entries = Some(Vec::new());
+                }
+                return opening;
+            };
+            return Task::batch([opening, Task::perform(services::tray::menu(service, menu), move |e| Message::TrayMenuLoaded(key.clone(), e))]);
+        }
+        Message::TrayMenuLoaded(key, entries) => {
+            if let Some(m) = panel.tray_menu.as_mut().filter(|m| m.key == key) {
+                m.entries = Some(entries.unwrap_or_default());
+            }
+            return resize_bar(panel);
+        }
+        Message::TrayPick(id) => {
+            let target = panel.tray_menu.as_ref().and_then(|m| panel.tray.items.iter().find(|i| i.key() == m.key)).and_then(|i| Some((i.service.clone(), i.menu.clone()?)));
+            let closing = set_dropdown(panel, None);
+            if let Some((service, menu)) = target {
+                return Task::batch([closing, act(services::tray::menu_click(service, menu, id))]);
+            }
+            return closing;
+        }
+        Message::TraySub(i) => {
+            if let Some(m) = &mut panel.tray_menu {
+                m.trail.push(i);
+            }
+            return resize_bar(panel);
+        }
+        Message::TrayBack => {
+            if let Some(m) = &mut panel.tray_menu {
+                m.trail.pop();
+            }
+            return resize_bar(panel);
+        }
+        Message::TrayDrawer(key, in_drawer) => {
+            tray::save_drawer(&key, in_drawer);
+            panel.tray_drawer = tray::drawer();
+            return set_dropdown(panel, None);
+        }
         Message::Run(candidates) => {
             // Already open: bring its window forward instead of a second one.
             let open = panel.toplevels.as_ref().and_then(|t| {
@@ -967,7 +1125,13 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             }
         }
         Message::Press(i) => {
-            panel.context = None;
+            // A press with an item menu open only closes it: the surface
+            // shrinks back to the dock (left tall, the dock was drawn high up
+            // the screen), which moves the pointer's coordinates, so no drag.
+            if panel.context.take().is_some() {
+                panel.drag = None;
+                return refresh_dock(panel, true);
+            }
             panel.drag = Some(Drag { index: i, start_x: panel.pointer_x, moved: false });
         }
         Message::Move(at) => {
@@ -998,10 +1162,12 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                         }
                         drag.index = to;
                         panel.hovered = Some(to);
+                        follow_pointer(panel);
                         return refresh_dock(panel, false);
                     }
                 }
             }
+            follow_pointer(panel);
         }
         Message::Release => {
             if let Some(drag) = panel.drag.take() {
@@ -1051,12 +1217,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             for s in panel.dock_sizes.iter_mut().chain(panel.dock_offsets.iter_mut()).chain(std::iter::once(&mut panel.menu_size)) {
                 s.step(dt);
             }
-            if let Some(drag) = panel.drag.filter(|d| d.moved) {
-                // The dragged icon stays under the pointer.
-                if let Some(o) = panel.dock_offsets.get_mut(drag.index) {
-                    *o = spring_at(panel.pointer_x - dock_slot_x(drag.index) - kindling::dock_icon::HOVER / 2.0);
-                }
-            }
+            follow_pointer(panel);
             if panel.menu_entrance.is_some_and(|e| !e.running(Duration::ZERO)) {
                 panel.menu_entrance = None;
             }
@@ -1247,7 +1408,8 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
             .on_right_press(Message::Context(i))
             .on_enter(Message::Hover(i))
             .on_exit(Message::Unhover(i));
-        r.push(kindling::transform::transform(item).offset(offset, 0.0))
+        let lift = panel.launching.iter().find(|(k, _)| *k == launch_key(app)).map_or(0.0, |(_, since)| bounce(since.elapsed()));
+        r.push(kindling::transform::transform(item).offset(offset, -lift))
     });
     // The row reports the pointer, for dragging; a release anywhere ends it.
     let items = iced::widget::mouse_area(items).on_move(Message::Move).on_release(Message::Release);
@@ -1278,7 +1440,14 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .align_y(Alignment::End);
-    iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf].into()
+    let dock = iced::widget::container(iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf])
+        .width(width)
+        .height(DOCK_MENU_HEIGHT);
+    // While the menu is open the dock covers the whole screen, clear, so a
+    // click anywhere else closes the menu (clicks outside a surface never
+    // reach it).
+    let elsewhere = iced::widget::mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(Message::CloseContext);
+    iced::widget::stack![elsewhere, iced::widget::container(dock).center_x(Length::Fill).align_bottom(Length::Fill)].into()
 }
 
 fn bar(panel: &Panel) -> Element<'_, Message> {
@@ -1345,6 +1514,21 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     status.push((Dropdown::Notifications, if panel.quiet { Icon::DoNotDisturb } else { Icon::Notifications }));
 
     let mut right = row![].spacing(space::XS).align_y(Alignment::Center);
+    // The tray, left of the status icons: the drawer's arrow, then the
+    // icons that fit. Right-click an icon for its menu.
+    let (shown, tucked) = tray::split(&panel.tray.items, &panel.tray_drawer);
+    let tray_key = panel.tray_menu.as_ref().map(|m| m.key.as_str());
+    if !tucked.is_empty() {
+        right = right.push(bar_icon(look, Icon::ChevronDown, open == Some(Dropdown::TrayDrawer), Message::Open(Dropdown::TrayDrawer)));
+    }
+    for &i in &shown {
+        let item = &panel.tray.items[i];
+        let key = item.key();
+        let lit = open == Some(Dropdown::Tray) && tray_key == Some(key.as_str());
+        let picture = tray_picture(panel, i, icons::size::SM);
+        let button = bar_item(look, picture, lit, Message::TrayClick(key.clone()));
+        right = right.push(iced::widget::mouse_area(button).on_right_press(Message::TrayOpenMenu(key)));
+    }
     for (which, glyph) in &status {
         right = right.push(bar_icon(look, *glyph, open == Some(*which), Message::Open(*which)));
     }
@@ -1367,6 +1551,20 @@ fn bar(panel: &Panel) -> Element<'_, Message> {
     };
 
     let menu: Element<'_, Message> = match which {
+        Dropdown::TrayDrawer => {
+            let mut items: Vec<Element<'_, Message>> = Vec::new();
+            for &i in &tucked {
+                let item = &panel.tray.items[i];
+                let key = item.key();
+                let row = tray_row(look, tray_picture(panel, i, icons::size::SM), item.name(), Message::TrayClick(key.clone()));
+                items.push(iced::widget::mouse_area(row).on_right_press(Message::TrayOpenMenu(key)).into());
+            }
+            items.push(k::menu_separator(look));
+            items.push(status_label(look, "Right-click an icon for its menu"));
+            let longest = tucked.iter().map(|&i| panel.tray.items[i].name().chars().count()).max().unwrap_or(0).max(32);
+            k::menu(look, items).width((longest as f32 * 7.6 + 76.0).clamp(220.0, 400.0)).into()
+        }
+        Dropdown::Tray => tray_menu(panel, look),
         Dropdown::System => match panel.confirm {
             Some(what) => {
                 let (title, words, button) = match what {
@@ -1713,8 +1911,17 @@ fn placed_menu<'a>(panel: &'a Panel, status: &[(Dropdown, Icon)], which: Dropdow
             .padding(iced::Padding { top: space::XS, right: space::XS, bottom: 0.0, left: 0.0 })
             .align_right(Length::Fill),
         other => {
-            let index = status.iter().position(|(d, _)| *d == other).unwrap_or(0);
-            let icons_after = (status.len() - index) as f32; // this icon's right side onwards, plus search
+            let (shown, _) = tray::split(&panel.tray.items, &panel.tray_drawer);
+            let arrow = status.len() + shown.len() + 1;
+            let icons_after = match other {
+                // Under its icon in the bar, else under the drawer's arrow.
+                Dropdown::Tray => {
+                    let key = panel.tray_menu.as_ref().map(|m| m.key.as_str());
+                    shown.iter().position(|&i| Some(panel.tray.items[i].key().as_str()) == key).map_or(arrow, |p| status.len() + shown.len() - p)
+                }
+                Dropdown::TrayDrawer => arrow,
+                _ => status.len() - status.iter().position(|(d, _)| *d == other).unwrap_or(0),
+            } as f32; // this icon's right side onwards, plus search
             let from_right = space::SM + 140.0 + space::XS + icons_after * 36.0;
             iced::widget::container(menu)
                 .padding(iced::Padding { top: space::XS, right: from_right, bottom: 0.0, left: 0.0 })
@@ -1724,6 +1931,94 @@ fn placed_menu<'a>(panel: &'a Panel, status: &[(Dropdown, Icon)], which: Dropdow
     // Clicking anywhere outside the menu closes it.
     let below = iced::widget::mouse_area(iced::widget::container(placed).width(Length::Fill).height(Length::Fill)).on_press(Message::Close);
     iced::widget::column![strip.into(), below].into()
+}
+
+/// A tray icon's picture at `size`.
+fn tray_picture(panel: &Panel, i: usize, size: f32) -> Element<'_, Message> {
+    match panel.tray_icons.get(i) {
+        Some(icon) => icon.view(panel.mode, size, Icon::Apps),
+        None => apps::AppIcon::Missing.view(panel.mode, size, Icon::Apps),
+    }
+}
+
+/// Look the tray's pictures up again (new icons, or the mode changed).
+fn refresh_tray_icons(panel: &mut Panel) {
+    let dark = panel.mode == Mode::Dark;
+    panel.tray_icons = panel.tray.items.iter().map(|i| tray::icon(i, dark)).collect();
+}
+
+/// A row in the tray drawer: the app's icon and name, lit like a menu row.
+fn tray_row<'a>(look: Look, picture: Element<'a, Message>, name: &'a str, on_press: Message) -> Element<'a, Message> {
+    use iced::widget::button as btn;
+    let mode = look.theme;
+    let content = row![picture, kindling::styled(name, type_scale::BODY), Space::new().width(Length::Fill)].spacing(space::SM).align_y(Alignment::Center);
+    btn::Button::new(iced::widget::container(content).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(look.row())
+        .padding([0.0, space::SM])
+        .on_press(on_press)
+        .style(move |_theme, status| {
+            let p = mode.palette();
+            let hot = matches!(status, btn::Status::Hovered | btn::Status::Pressed);
+            btn::Style {
+                background: Some(iced::Background::Color(if hot { p.accent.fill } else { Color::TRANSPARENT })),
+                text_color: if hot { p.accent.on_fill } else { p.text.primary },
+                border: iced::border::rounded(kindling::metrics::radius::concentric(kindling::metrics::radius::LG, space::SM)),
+                ..btn::Style::default()
+            }
+        })
+        .into()
+}
+
+/// A tray icon's menu: the app's own entries, then Brasa's choice of where
+/// the icon sits.
+fn tray_menu<'a>(panel: &'a Panel, look: Look) -> Element<'a, Message> {
+    use kindling::components as k;
+    use kindling::shell::status_label;
+    use services::tray::{EntryKind, Status};
+    let Some(menu) = &panel.tray_menu else { return Space::new().into() };
+    let Some(item) = panel.tray.items.iter().find(|i| i.key() == menu.key) else { return Space::new().into() };
+    let mut items: Vec<Element<'a, Message>> = vec![status_label(look, item.name())];
+    // Sized to its longest label (they don't wrap), and scrolled when
+    // taller than the room under the bar.
+    let mut longest = item.name().chars().count().max("Move to tray drawer".len());
+    let mut rows = 3.0;
+    match menu.level() {
+        None => items.push(k::menu_item_disabled(look, "Loading…", None)),
+        Some((entries, title)) => {
+            if let Some(title) = title {
+                items.push(k::menu_item(look, "Back", None, false, false, Message::TrayBack).into());
+                items.push(status_label(look, title));
+            }
+            for (i, e) in tray::tidy(entries) {
+                let label = e.label.as_str();
+                longest = longest.max(label.chars().count());
+                rows += if e.kind == EntryKind::Separator { 0.4 } else { 1.0 };
+                items.push(match e.kind {
+                    EntryKind::Separator => k::menu_separator(look),
+                    _ if !e.enabled => k::menu_item_disabled(look, label, None),
+                    EntryKind::Submenu => k::menu_item(look, label, None, false, true, Message::TraySub(i)).into(),
+                    EntryKind::Check(on) | EntryKind::Radio(on) => k::menu_item(look, label, None, on, false, Message::TrayPick(e.id)).into(),
+                    EntryKind::Normal => k::menu_item(look, label, None, false, false, Message::TrayPick(e.id)).into(),
+                });
+            }
+        }
+    }
+    let key = item.key();
+    if panel.tray_drawer.contains(&key) {
+        items.push(k::menu_separator(look));
+        items.push(k::menu_item(look, "Show in bar", None, false, false, Message::TrayDrawer(key, false)).into());
+    } else if item.status == Status::Active {
+        items.push(k::menu_separator(look));
+        items.push(k::menu_item(look, "Move to tray drawer", None, false, false, Message::TrayDrawer(key, true)).into());
+    }
+    let width = (longest as f32 * 7.6 + 76.0).clamp(200.0, 400.0);
+    let room = BAR_OPEN_HEIGHT - kindling::shell::MENU_BAR - 3.0 * space::SM;
+    if rows * look.row() + 2.0 * space::SM > room {
+        let list = iced::widget::scrollable(iced::widget::column(items)).height(room - 2.0 * space::SM);
+        return k::menu(look, vec![list.into()]).width(width).into();
+    }
+    k::menu(look, items).width(width).into()
 }
 
 fn wifi_glyph(strength: u8) -> Icon {
@@ -1786,6 +2081,14 @@ mod tests {
         assert_eq!((title.as_str(), day), ("February 2027", None));
         assert_eq!(weeks.iter().flatten().flatten().count(), 28);
         assert_eq!(month_grid(today, -12).0, "December 2025");
+    }
+
+    #[test]
+    fn starting_icons_hop() {
+        assert_eq!(bounce(Duration::ZERO), 0.0);
+        assert!((bounce(Duration::from_millis(350)) - 14.0).abs() < 0.01);
+        assert!(bounce(Duration::from_millis(700)) < 0.01);
+        assert!(bounce(Duration::from_millis(6350)) <= 8.0);
     }
 
     #[test]

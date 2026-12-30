@@ -30,7 +30,7 @@ All editions share the same desktop. Blaze and Forge can both be on one PC.
 
 ## What's inside
 
-- **Its own desktop.** A Wayland compositor built on [Smithay](https://github.com/Smithay/smithay), with a menu bar, a glass dock, an app menu, notifications, and login and lock screens. Windows animate on spring physics, and panels have real-time blurred glass.
+- **Its own desktop.** A Wayland compositor built on [Smithay](https://github.com/Smithay/smithay), with a menu bar (with a tray for background apps), a glass dock, an app menu, notifications, and login and lock screens. Windows animate on spring physics, and panels have real-time blurred glass.
 - **Kindling.** Brasa's UI library on [iced](https://iced.rs), shared by every Brasa app: dark and light themes, accent colours, and sizes for desktop and handheld screens. Every colour pairing is checked for contrast in the build.
 - **Brasa Settings.** Network, Bluetooth, sound, notifications, displays, appearance, screen lock, power, users, keyboard and mouse, printers, date and time, default apps and updates.
 - **Everyday pieces.** Screenshots (Print), clipboard history (Super+V), night light, printing, firmware updates, Flatpak apps from Flathub, and every language's fonts plus emoji.
@@ -59,7 +59,7 @@ Write it to a USB stick, boot from it and follow the installer. New to NixOS? Re
 |---|---|
 | [Using Brasa](docs/using.md) | Installing apps and programs, where the configuration lives (`/etc/brasa`, not `/etc/nixos`), updates and going back; written for people new to NixOS |
 | [The desktop](docs/desktop.md) | Compositor, shortcuts, login and lock, screenshots, clipboard, app theming |
-| [Kindling](docs/kindling.md) | The UI library and the shell's panels: bar, dock, menus, notifications |
+| [Kindling](docs/kindling.md) | The UI library and the shell's panels: bar and tray, dock, menus, notifications |
 | [Settings](docs/settings.md) | Every Settings page and how it works |
 | [Gaming](docs/gaming.md) | Blaze's gaming pieces, VRR and HDR, and game mode for Spark |
 | [Installing and booting](docs/installing.md) | Manual install, the boot menu, SSH |

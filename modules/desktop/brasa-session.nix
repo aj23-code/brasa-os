@@ -316,6 +316,8 @@ in
         partOf = [ "brasa-session.target" ];
         wantedBy = [ "brasa-session.target" ];
         environment.BRASA_COSMIC_THEME = lib.getExe brasaPkgs.brasa-cosmic-theme;
+        # GNOME's settings store, for GTK apps that read it (app_themes.rs).
+        environment.BRASA_DCONF = lib.getExe pkgs.dconf;
         serviceConfig = {
           Type = "dbus";
           BusName = "org.freedesktop.impl.portal.desktop.brasa";
@@ -351,6 +353,15 @@ in
       [Settings]
       gtk-decoration-layout=appmenu:minimize,maximize,close
     '';
+    # GTK reads GNOME's settings store (dconf) ahead of both when an app
+    # brings GNOME's settings schemas (Firefox does), and its default there
+    # is close only: the same layout as Brasa's default instead.
+    programs.dconf = {
+      enable = true;
+      profiles.user.databases = [{
+        settings."org/gnome/desktop/wm/preferences".button-layout = "appmenu:minimize,maximize,close";
+      }];
+    };
     # Apps to install: Flatpak with Flathub, through the COSMIC Store. Apps
     # install and update without changing the system, each in its own sandbox.
     # Administrators install without a password (Flatpak's own polkit rule

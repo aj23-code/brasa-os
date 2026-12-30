@@ -18,6 +18,11 @@
   environment.systemPackages = [
     pkgs.wlrctl
     pkgs.libnotify
+    # Tray icons to test the bar's tray with: nm-applet --indicator
+    # registers through libayatana-appindicator (an object path), CopyQ
+    # through Qt (a bus name); both export dbusmenu menus.
+    pkgs.networkmanagerapplet
+    pkgs.copyq
     # Watches what the machine contacts (the privacy check, docs/privacy.md).
     pkgs.tcpdump
     # Screen capture: grim takes screenshots through wlr-screencopy (from the

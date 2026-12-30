@@ -360,6 +360,13 @@ fn subscription(s: &Settings) -> Subscription<Message> {
     if s.page == PageId::Printers {
         subs.push(iced::time::every(Duration::from_secs(3)).map(|_| Message::Printers(printers::Message::Refresh)));
     }
+    // Letting go of a dragged screen anywhere in the window drops it.
+    if s.displays.dragging() {
+        subs.push(iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::Displays(displays::Message::Drop)),
+            _ => None,
+        }));
+    }
     if s.displays.counting() {
         subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Displays(displays::Message::Tick)));
     }

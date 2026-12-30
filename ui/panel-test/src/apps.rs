@@ -25,6 +25,8 @@ pub enum AppIcon {
     /// looked up again (a handle by path would keep iced's cached picture).
     Svg(svg::Handle),
     Raster(PathBuf),
+    /// Pixels an app sent (tray icons).
+    Pixels(image::Handle),
     Missing,
 }
 
@@ -51,6 +53,7 @@ impl AppIcon {
         match self {
             AppIcon::Svg(handle) => svg(handle.clone()).width(size).height(size).opacity(opacity).into(),
             AppIcon::Raster(path) => image(image::Handle::from_path(path)).width(size).height(size).opacity(opacity).into(),
+            AppIcon::Pixels(handle) => image(handle.clone()).width(size).height(size).opacity(opacity).into(),
             AppIcon::Missing => {
                 let p = mode.palette();
                 let (fill, fg) = (p.control_hover, p.text.primary);
@@ -223,6 +226,52 @@ pub fn notification_icon(icon: &str, desktop_entry: &str, app: &str) -> AppIcon 
     .flatten()
     .find(|i| !matches!(i, AppIcon::Missing))
     .unwrap_or(AppIcon::Missing)
+}
+
+/// A tray icon by name: the app's own folder first (`theme_path`, flat or
+/// laid out as a theme), then the panel and status icons of the Papirus
+/// variant that suits the bar (light icons on the dark bar), then app icons.
+pub fn tray_icon(name: &str, theme_path: &str, dark: bool) -> AppIcon {
+    if name.is_empty() {
+        return AppIcon::Missing;
+    }
+    let as_path = Path::new(name);
+    if as_path.is_absolute() && as_path.exists() {
+        return classify(as_path.to_path_buf());
+    }
+    const SIZES: [&str; 7] = ["22x22", "24x24", "16x16", "32x32", "48x48", "scalable", "64x64"];
+    const KINDS: [&str; 4] = ["panel", "status", "apps", "devices"];
+    let file = |dir: &Path| {
+        ["svg", "png"].iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.exists())
+    };
+    if !theme_path.is_empty() {
+        let root = Path::new(theme_path);
+        if let Some(p) = file(root) {
+            return classify(p);
+        }
+        for theme in ["hicolor", ""] {
+            for size in SIZES {
+                for kind in KINDS {
+                    if let Some(p) = file(&root.join(theme).join(size).join(kind)) {
+                        return classify(p);
+                    }
+                }
+            }
+        }
+    }
+    let papirus = if dark { "Papirus-Dark" } else { "Papirus-Light" };
+    for dir in data_dirs() {
+        for theme in [papirus, "Papirus", "hicolor"] {
+            for size in SIZES {
+                for kind in ["panel", "status"] {
+                    if let Some(p) = file(&dir.join("icons").join(theme).join(size).join(kind)) {
+                        return classify(p);
+                    }
+                }
+            }
+        }
+    }
+    find_icon(name)
 }
 
 fn find_icon(name: &str) -> AppIcon {

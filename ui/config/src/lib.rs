@@ -45,6 +45,9 @@
 //! [dock]
 //! pinned = ["firefox.desktop", "com.system76.CosmicFiles.desktop"]   # in order; leave out for Brasa's
 //!
+//! [tray]
+//! drawer = ["nextcloud/Nextcloud"]   # background-app icons kept in the tray drawer (program/item id)
+//!
 //! [[display]]
 //! id = "Dell Inc. DELL U2720Q 4XKD123"   # make, model, serial (or the connector, "HDMI-A-1")
 //! enabled = true
@@ -77,6 +80,8 @@ pub struct Settings {
     pub dock: Dock,
     #[serde(skip_serializing_if = "is_default")]
     pub notifications: Notifications,
+    #[serde(skip_serializing_if = "is_default")]
+    pub tray: Tray,
     #[serde(skip_serializing_if = "is_default")]
     pub night_light: NightLight,
     #[serde(rename = "display", skip_serializing_if = "Vec::is_empty")]
@@ -336,6 +341,17 @@ pub struct Dock {
     pub pinned: Option<Vec<String>>,
 }
 
+/// The bar's tray of background-app icons.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tray {
+    /// Icons kept in the drawer (the bar's arrow menu) even when there is
+    /// room in the bar, by the app's program name and its icon's id
+    /// ("program/id", as the bar's tray reads them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drawer: Vec<String>,
+}
+
 /// Seconds to a duration, 0 meaning never.
 pub fn after(secs: u64) -> Option<Duration> {
     (secs > 0).then(|| Duration::from_secs(secs))
@@ -451,6 +467,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_drawer_round_trips() {
+        let s = Settings::parse("[tray]\ndrawer = [\"steam/steam\"]\n").unwrap();
+        assert_eq!(s.tray.drawer, vec!["steam/steam".to_string()]);
+        assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+        assert!(!Settings::default().to_toml().contains("[tray]"));
+    }
+
+    #[test]
     fn dock_order_round_trips() {
         let s = Settings::parse("[dock]\npinned = [\"b.desktop\", \"a.desktop\"]\n").unwrap();
         assert_eq!(s.dock.pinned.as_deref(), Some(&["b.desktop".to_string(), "a.desktop".to_string()][..]));
@@ -485,6 +509,7 @@ mod tests {
             apps: Apps { terminal: Some("foot".into()) },
             dock: Dock { pinned: Some(vec!["firefox.desktop".into()]) },
             notifications: Notifications::default(),
+            tray: Tray::default(),
             night_light: NightLight { enabled: true, ..NightLight::default() },
             displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
         };

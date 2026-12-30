@@ -12,6 +12,7 @@
 //! | Power, About | systemd-logind (D-Bus), os-release, /proc | `system` |
 //! | Accounts  | AccountsService (D-Bus, system bus)      | `users` |
 //! | Keyring   | oo7's socket (`/run/user/UID/oo7-pam.sock`) | `keyring` |
+//! | Tray      | apps' StatusNotifierItems (D-Bus, session bus; the bar is the watcher) | `tray` |
 //!
 //! `portal` is the other way round: Brasa's settings portal backend, which
 //! tells apps Kindling's preferences (binary `brasa-portal`). `polkit` is
@@ -38,6 +39,7 @@ pub mod sound;
 pub mod system;
 pub mod printers;
 pub mod time;
+pub mod tray;
 pub mod updates;
 pub mod users;
 mod util;

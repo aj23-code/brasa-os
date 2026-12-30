@@ -10,6 +10,7 @@
 //! | `~/.config/qt5ct/`, `~/.config/qt6ct/` | Qt apps (`QT_QPA_PLATFORMTHEME=qt5ct`): Fusion in Kindling's colours, Inter, Papirus icons |
 //! | `~/.config/kdeglobals`, `~/.local/share/color-schemes/Brasa.colors` | KDE apps: the colour scheme "Brasa" |
 //! | `~/.local/share/icons/hicolor/scalable/apps/brasa-*.svg` | Brasa's app icons in the accent colour |
+//! | GNOME's settings store (dconf, `org/gnome/desktop/interface`) | GTK apps that read it instead of the portal, among them GTK's own portal, which draws Open and Save dialogs: the same theme, mode, icons, pointer and font |
 //! | `~/.config/cosmic/com.system76.CosmicTheme.*` | COSMIC apps (Brasa's core apps): their dark and light themes, made by COSMIC's own theme builder from Kindling's colours, and which one is in use |
 //!
 //! A file someone has edited themselves (it no longer says "Written by
@@ -109,11 +110,38 @@ pub fn write_all(look: Appearance) -> Vec<String> {
         note(tool, qt(tool, look));
     }
     note("KDE colours", kde(look));
+    note("GNOME settings", gnome(look));
     note("app icons", icons(look));
     if let Err(e) = cosmic(look) {
         problems.push(format!("COSMIC theme: {e}"));
     }
     problems
+}
+
+/// The keys in GNOME's settings store that GTK apps read without asking the
+/// portal (GTK's portal, which draws Open and Save dialogs, is one): theme,
+/// mode, icons, pointer and font. They follow the look while open.
+fn gnome_keys(look: Appearance) -> Vec<(&'static str, String)> {
+    let cursor = std::env::var("XCURSOR_THEME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "Bibata-Modern-Classic".into());
+    let quoted = |s: &str| format!("'{}'", s.replace('\'', ""));
+    vec![
+        ("gtk-theme", quoted(&gtk_theme(look))),
+        ("color-scheme", quoted(if look.mode == Mode::Dark { "prefer-dark" } else { "default" })),
+        ("icon-theme", quoted(icon_theme(look.mode))),
+        ("cursor-theme", quoted(&cursor)),
+        ("font-name", quoted(FONT)),
+    ]
+}
+
+fn gnome(look: Appearance) -> std::io::Result<()> {
+    let dconf = std::env::var("BRASA_DCONF").unwrap_or_else(|_| "dconf".into());
+    for (key, value) in gnome_keys(look) {
+        let status = std::process::Command::new(&dconf).args(["write", &format!("/org/gnome/desktop/interface/{key}"), &value]).status()?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!("dconf write {key} failed")));
+        }
+    }
+    Ok(())
 }
 
 /// COSMIC's dark and light themes in Kindling's colours, and which is in use.
@@ -346,6 +374,15 @@ fn all_theme_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_keys_follow_the_look() {
+        let keys = gnome_keys(Appearance { mode: Mode::Light, accent: AccentColor::Blue });
+        let get = |k: &str| keys.iter().find(|(key, _)| *key == k).unwrap().1.clone();
+        assert_eq!(get("gtk-theme"), "'Brasa-light-blue'");
+        assert_eq!(get("color-scheme"), "'default'");
+        assert_eq!(get("icon-theme"), "'Papirus-Light'");
+    }
 
     #[test]
     fn theme_names_are_distinct() {

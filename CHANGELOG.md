@@ -5,6 +5,16 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **HANDOFF.md:** a note for picking the work up on the Blaze PC (the dynamic link error first, then the Steam list); to be deleted once done.
+
+- **Fixes from the first install on real hardware** (reported by the user):
+  - *Open and Save dialogs follow the look:* they come from GTK's portal, which reads GNOME's settings store (dconf), not Brasa's portal, so they showed plain light Adwaita with a blue accent. brasa-portal now also writes the theme, mode, icons, pointer and font there whenever the look changes.
+  - *Firefox has minimise and maximise again:* GTK took GNOME's default button layout (close only) from the same store; the session now sets it to minimise, maximise and close (`programs.dconf`).
+  - *Dragging dock icons no longer flickers:* when the dragged icon took a new place it was drawn one place off until the next frame; it now follows the pointer on every move.
+  - *Starting apps bounce in the dock* until their first window shows (at most 45 seconds), so a slow start (Steam's) is visible.
+  - *Settings > Displays:* screens are dragged into place in the picture, beside, above or below each other; dropped, a screen snaps against the nearest edge of another and lines up with it when close. "Move left" and "Move right" still change the order of a row.
+  - *Dock item menus:* a click anywhere else on the screen now closes the menu (the dock covers the screen, clear, while one is open), and pressing an icon with its menu open no longer leaves the dock drawn halfway up the screen.
+- **The tray** (asked for by the user): background apps' icons in the bar, left of the status icons (StatusNotifierItem; the bar serves `org.kde.StatusNotifierWatcher`, `ui/services/src/tray.rs`). Up to four in the bar, the rest in a drawer behind an arrow; click for the app's action, right-click for its own menu (dbusmenu, drawn as a Kindling menu, with submenus), and "Move to tray drawer" / "Show in bar" (`[tray] drawer`). Tested in the VM with nm-applet (libayatana-appindicator) and CopyQ (Qt), both now in the test VM: icons, menus, a submenu, a menu choice, the click action, the drawer and moving an icon both ways.
 - **Downloaded Linux programs run** (asked for by the user): `programs.nix-ld` is on (`modules/desktop/base.nix`), so programs built for other Linux systems find a loader and NixOS's default set of common libraries. Documented in Using Brasa.
 - **New guide, Using Brasa** (`docs/using.md`, asked for by the user after the first install on real hardware): how NixOS differs for someone new to it, the Store for apps versus the configuration for everything else, where an installed PC's configuration lives (`/etc/brasa`, not `/etc/nixos`), adding a program and rebuilding (`sudo nixos-rebuild switch --flake /etc/brasa#local`), unfree software, trying a program with `nix shell`, and going back to an earlier version from the boot menu. Linked from the README.
 - **Small jobs from the Plasma list done** (asked for by the user):
