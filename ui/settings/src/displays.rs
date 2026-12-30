@@ -73,6 +73,8 @@ pub enum Message {
     Scale(usize),
     /// Move the chosen screen one place left (-1) or right (+1).
     Move(i32),
+    /// Make the chosen screen the main display (saved straight away).
+    MakeMain,
     /// Dragging in the picture: the pointer moved, a screen was pressed,
     /// let go.
     Pointer(iced::Point),
@@ -112,6 +114,8 @@ pub struct Page {
     /// The pointer over the picture, and the screen being dragged.
     pointer: (f32, f32),
     dragging: Option<Dragging>,
+    /// The main display's connector (the menu bar and dock are on it).
+    main: Option<String>,
 }
 
 /// How the picture maps the screens' space: scale, offset in the picture,
@@ -210,6 +214,22 @@ impl Page {
                 settle(&mut self.draft, i);
             }
             Message::Move(step) if !self.busy() => move_screen(&mut self.draft, &self.selected, step),
+            Message::MakeMain => {
+                let Some(head) = self.heads.iter().find(|h| h.name == self.selected) else { return };
+                let id = saved_id(&self.heads, head);
+                let path = config::path();
+                let (mut settings, problem) = config::load_from(&path);
+                if let Some(problem) = problem {
+                    // Don't overwrite a file we couldn't read.
+                    self.problem = Some(format!("Couldn't save the main display: {problem}"));
+                    return;
+                }
+                settings.set_main_display(&id);
+                match config::save_to(&path, &settings) {
+                    Ok(()) => self.main = main_display(&settings, &self.heads),
+                    Err(e) => self.problem = Some(format!("Couldn't save the main display: {e}")),
+                }
+            }
             Message::Pointer(p) => {
                 self.pointer = (p.x, p.y);
                 if let Some(d) = &mut self.dragging {
@@ -298,6 +318,7 @@ impl Page {
                 let had_edits = self.dirty() && !self.busy();
                 let same_screens = heads.len() == self.heads.len() && heads.iter().zip(&self.heads).all(|(a, b)| a.name == b.name);
                 self.heads = heads;
+                self.main = main_display(&config::load_from(&config::path()).0, &self.heads);
                 if !(had_edits && same_screens) {
                     self.draft = self.current();
                 }
@@ -468,6 +489,13 @@ impl Page {
                     moves = moves.push(k::button(look, ButtonKind::Secondary, "Move right", Message::Move(1)));
                 }
                 rows = rows.push(ui::setting(look, "Position", moves));
+                // The menu bar and dock are on the main display.
+                let main: Element<'a, Message> = if self.main.as_deref() == Some(head.name.as_str()) {
+                    styled("Menu bar and dock are here", type_scale::BODY).color(p.text.secondary).into()
+                } else {
+                    k::button(look, ButtonKind::Secondary, "Use as main display", Message::MakeMain).into()
+                };
+                rows = rows.push(ui::setting(look, "Main display", main));
             }
         }
         rows.into()
@@ -614,6 +642,22 @@ fn place(setups: &mut [Setup], order: &[usize]) {
     }
 }
 
+/// What a screen is saved as: make, model and serial, or its connector when
+/// another screen looks the same (as `remember` does).
+fn saved_id(heads: &[Head], head: &Head) -> String {
+    if heads.iter().filter(|h| h.id() == head.id()).count() > 1 { head.name.clone() } else { head.id() }
+}
+
+/// The main display among the screens in use (its connector): the one saved
+/// as main, else the leftmost.
+fn main_display(settings: &config::Settings, heads: &[Head]) -> Option<String> {
+    let on: Vec<&Head> = heads.iter().filter(|h| h.enabled).collect();
+    let ids: Vec<String> = on.iter().map(|h| saved_id(heads, h)).collect();
+    let screens: Vec<config::Screen> =
+        on.iter().zip(&ids).map(|(h, id)| config::Screen { id, connector: &h.name, x: h.position.0, y: h.position.1 }).collect();
+    settings.main_display(&screens).map(str::to_owned)
+}
+
 /// Write the screens as they are now into the settings, by screen. Screens
 /// that look alike (same make and model, no serial numbers) can't be told
 /// apart, so those are saved by connector instead, and any entry they would
@@ -626,7 +670,7 @@ pub fn remember(settings: &mut config::Settings, heads: &[Head]) {
         let i = match settings.displays.iter().position(|d| d.id == id).or_else(|| settings.displays.iter().position(|d| d.id == h.name)) {
             Some(i) => i,
             None => {
-                settings.displays.push(config::Display { id: id.clone(), enabled: true, width: None, height: None, refresh: None, x: None, y: None, scale: None });
+                settings.displays.push(config::Display { id: id.clone(), enabled: true, width: None, height: None, refresh: None, x: None, y: None, scale: None, main: false });
                 settings.displays.len() - 1
             }
         };
@@ -757,7 +801,7 @@ mod tests {
         b.enabled = false;
         b.current = None;
         let mut settings = config::Settings::default();
-        settings.displays.push(config::Display { id: "Virtual-2".into(), enabled: true, width: Some(800), height: Some(600), refresh: None, x: Some(1280), y: Some(0), scale: Some(1.0) });
+        settings.displays.push(config::Display { id: "Virtual-2".into(), enabled: true, width: Some(800), height: Some(600), refresh: None, x: Some(1280), y: Some(0), scale: Some(1.0), main: false });
         remember(&mut settings, &[a, b]);
         assert_eq!(settings.displays.len(), 2);
         let first = settings.display("QEMU QEMU Monitor 1", "Virtual-1").unwrap();
@@ -778,7 +822,7 @@ mod tests {
         b.position = (1280, 0);
         b.scale = 1.5;
         let mut settings = config::Settings::default();
-        settings.displays.push(config::Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: None, height: None, refresh: None, x: Some(1280), y: Some(0), scale: Some(1.5) });
+        settings.displays.push(config::Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: None, height: None, refresh: None, x: Some(1280), y: Some(0), scale: Some(1.5), main: false });
         remember(&mut settings, &[a, b]);
         let ids: Vec<&str> = settings.displays.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, vec!["Virtual-1", "Virtual-2"]);

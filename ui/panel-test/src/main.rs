@@ -129,6 +129,16 @@ struct Panel {
     app_name: String,
     app_names: std::collections::HashMap<String, String>,
     hovered: Option<usize>,
+    /// The dock's gap under it (KINDLING_DOCK_MARGIN), and how far it has
+    /// slid out of the way: 0 shown, 1 hidden below the screen's edge
+    /// (while the focused window is maximised or full screen).
+    dock_margin: i32,
+    dock_hide: kindling::motion::SpringState,
+    /// The bottom margin last asked of the compositor.
+    dock_margin_set: i32,
+    /// The pointer is over the dock; when it left.
+    dock_pointer: bool,
+    dock_left: Option<Instant>,
     dropdown: Option<Dropdown>,
     quiet: bool,
     hw: hardware::Hardware,
@@ -198,6 +208,10 @@ enum Message {
     Pin(usize, bool),
     /// A frame of motion.
     Frame,
+    /// The pointer came onto the dock (true) or left it.
+    DockPointer(bool),
+    /// The compositor closed the panel's surface.
+    Closed,
     Hover(usize),
     Unhover(usize),
     Open(Dropdown),
@@ -345,8 +359,11 @@ fn main() -> Result<(), iced_layershell::Error> {
         Part::Dock => LayerShellSettings {
             anchor: Anchor::Bottom,
             layer: Layer::Top,
-            size: Some((px(dock_width), px(100.0))),
-            margin: (0, 0, dock_margin, 0),
+            // The gap under the dock is part of its surface (clear), so the
+            // pointer at the screen's edge is on the dock: shown, it doesn't
+            // count as leaving (which made it hide and come back in a loop).
+            size: Some((px(dock_width), px(DOCK_HEIGHT) + dock_margin.max(0) as u32)),
+            margin: (0, 0, 0, 0),
             exclusive_zone: 0,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::Active,
@@ -397,6 +414,11 @@ fn main() -> Result<(), iced_layershell::Error> {
                 app_name: "Desktop".into(),
                 app_names: Default::default(),
                 hovered: None,
+                dock_margin,
+                dock_hide: kindling::motion::SpringState::new(DOCK_HIDE_SPRING, 0.0),
+                dock_margin_set: 0,
+                dock_pointer: false,
+                dock_left: None,
                 dropdown: None,
                 quiet: false,
                 hw: hardware::detect(),
@@ -464,11 +486,12 @@ fn main() -> Result<(), iced_layershell::Error> {
                 iced::Subscription::run(notification_events),
                 iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
             ]),
+            Part::Dock => iced::Subscription::batch([tick, iced::event::listen_with(dock_pointer)]),
             _ => tick,
         };
         // Frames only while something moves.
         let frames = if animating(state) { iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame) } else { iced::Subscription::none() };
-        iced::Subscription::batch([parts, look, frames])
+        iced::Subscription::batch([parts, look, frames, iced::event::listen_with(panel_closed)])
     })
     .settings(settings)
     .run()
@@ -565,6 +588,7 @@ fn animating(panel: &Panel) -> bool {
         || panel.dock_offsets.iter().any(moving)
         || moving(&panel.menu_size)
         || panel.menu_entrance.is_some_and(|e| e.running(Duration::ZERO))
+        || !panel.dock_hide.is_settled(0.01)
 }
 
 /// The dragged icon stays under the pointer: set on every move and the
@@ -627,6 +651,73 @@ const DRAG_START: f32 = 6.0;
 /// in the surface: tall enough that this old place (over the icons) falls
 /// on the clear part, not on the menu, which would look hovered.
 const DOCK_HEIGHT: f32 = 100.0;
+/// Hidden, this much of the dock's top stays on the screen: the tab (below)
+/// shows where it went, and the pointer pushed against the bottom edge finds
+/// it and brings it back.
+const DOCK_PEEK: i32 = 8;
+/// The tab: a small rounded bar at the top of the dock's surface, so it is
+/// what peeks out while the dock is hidden; it fades in as the dock goes.
+const DOCK_TAB_WIDTH: f32 = 44.0;
+const DOCK_TAB_HEIGHT: f32 = 4.0;
+const DOCK_TAB_TOP: f32 = 2.0;
+/// The dock hides this long after the pointer leaves it.
+const DOCK_HIDE_DELAY: Duration = Duration::from_millis(600);
+const DOCK_HIDE_SPRING: kindling::motion::Spring = kindling::motion::Spring::SMOOTH;
+
+/// The compositor closing the panel (its screen went, or the bar or dock
+/// isn't on the main display any more). iced_layershell drops the surface but
+/// keeps running, so the panel quits; its service starts it again, and the
+/// compositor puts it where it belongs.
+fn panel_closed(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {
+    matches!(event, iced::Event::Window(iced::window::Event::Closed)).then_some(Message::Closed)
+}
+
+/// The pointer coming onto or leaving the dock's surface.
+fn dock_pointer(event: iced::Event, _: iced::event::Status, _: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorEntered) => Some(Message::DockPointer(true)),
+        iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::DockPointer(false)),
+        _ => None,
+    }
+}
+
+/// Whether the dock should be out of the way: the focused window is
+/// maximised or full screen, and nobody is using the dock (the pointer is
+/// off it for a moment, no menu open, nothing dragged).
+fn dock_should_hide(panel: &Panel) -> bool {
+    // Only for a window on the main display (the dock's screen), which the
+    // compositor names in $XDG_RUNTIME_DIR/brasa/main-display.
+    let main = std::env::var_os("XDG_RUNTIME_DIR")
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("brasa/main-display")).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let fills = panel.toplevels.as_ref().is_some_and(|t| {
+        t.list().iter().any(|w| w.activated && !w.minimized && w.fills_screen && main.as_ref().is_none_or(|m| w.outputs.contains(m)))
+    });
+    let in_use = panel.dock_pointer
+        || panel.context.is_some()
+        || panel.drag.is_some()
+        || panel.dock_left.is_some_and(|t| t.elapsed() < DOCK_HIDE_DELAY);
+    fills && !in_use
+}
+
+/// Point the dock's slide at shown or hidden.
+fn aim_dock_hide(panel: &mut Panel) {
+    panel.dock_hide.target = if dock_should_hide(panel) { 1.0 } else { 0.0 };
+}
+
+/// The dock surface's height: the shelf's row and the gap under it (px).
+fn dock_surface_height(panel: &Panel) -> i32 {
+    (DOCK_HEIGHT * panel.size_mode.scale()).round() as i32 + panel.dock_margin.max(0)
+}
+
+/// The bottom margin for how far the dock has slid: from the screen's edge
+/// down to all but DOCK_PEEK px below it.
+fn dock_hide_margin(panel: &Panel) -> i32 {
+    let hidden = -(dock_surface_height(panel) - DOCK_PEEK);
+    let p = panel.dock_hide.position.clamp(0.0, 1.0);
+    (hidden as f32 * p).round() as i32
+}
 const DOCK_MENU_HEIGHT: f32 = 270.0;
 const DOCK_MENU_WIDTH: f32 = 200.0;
 
@@ -659,7 +750,7 @@ fn refresh_dock(panel: &mut Panel, resize: bool) -> Task<Message> {
         }
         let scale = panel.size_mode.scale();
         let w = (dock_width(panel.apps.len()) * scale).round() as u32;
-        return Task::done(Message::AnchorSizeChange(Anchor::Bottom, (w, (DOCK_HEIGHT * scale).round() as u32)));
+        return Task::done(Message::AnchorSizeChange(Anchor::Bottom, (w, dock_surface_height(panel) as u32)));
     }
     Task::none()
 }
@@ -754,6 +845,7 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             if panel.part == Part::Dock {
                 let task = refresh_dock(panel, false);
                 settle_launches(panel);
+                aim_dock_hide(panel);
                 return task;
             }
         }
@@ -1221,6 +1313,24 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             if panel.menu_entrance.is_some_and(|e| !e.running(Duration::ZERO)) {
                 panel.menu_entrance = None;
             }
+            if panel.part == Part::Dock {
+                panel.dock_hide.step(dt);
+                if panel.dock_hide.is_settled(0.01) {
+                    panel.dock_hide.position = panel.dock_hide.target;
+                    panel.dock_hide.velocity = 0.0;
+                }
+                let margin = dock_hide_margin(panel);
+                if margin != panel.dock_margin_set {
+                    panel.dock_margin_set = margin;
+                    return Task::done(Message::MarginChange((0, 0, margin, 0)));
+                }
+            }
+        }
+        Message::Closed => std::process::exit(0),
+        Message::DockPointer(on) => {
+            panel.dock_pointer = on;
+            panel.dock_left = if on { None } else { Some(Instant::now()) };
+            aim_dock_hide(panel);
         }
         Message::Hover(i) => {
             panel.hovered = Some(i);
@@ -1414,9 +1524,30 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
     // The row reports the pointer, for dragging; a release anywhere ends it.
     let items = iced::widget::mouse_area(items).on_move(Message::Move).on_release(Message::Release);
     let shelf = iced::widget::container(kindling::dock_shelf(mode, items)).center_x(Length::Fill).height(DOCK_HEIGHT).center_y(DOCK_HEIGHT);
+    // The gap under it, inside the surface.
+    let gap = panel.dock_margin.max(0) as f32 / panel.size_mode.scale();
+    let shelf = iced::widget::column![shelf, Space::new().height(gap)];
+    // The tab, while the dock is (or is going) out of the way.
+    let hidden = panel.dock_hide.position.clamp(0.0, 1.0);
+    let shelf: Element<'_, Message> = if hidden > 0.0 && panel.context.is_none() {
+        let color = Color { a: 0.55 * hidden * hidden, ..mode.palette().text.primary };
+        let tab = iced::widget::container(Space::new().width(DOCK_TAB_WIDTH).height(DOCK_TAB_HEIGHT)).style(move |_| iced::widget::container::Style {
+            background: Some(color.into()),
+            border: iced::border::rounded(DOCK_TAB_HEIGHT / 2.0),
+            ..Default::default()
+        });
+        let tab = iced::widget::container(tab).center_x(Length::Fill).padding(iced::Padding { top: DOCK_TAB_TOP, ..iced::Padding::ZERO });
+        iced::widget::stack![shelf, tab].into()
+    } else {
+        shelf.into()
+    };
 
-    let Some(i) = panel.context else { return shelf.into() };
-    let Some(app) = panel.apps.get(i) else { return shelf.into() };
+    // Without the menu, the dock sits at the bottom of its surface: for a
+    // frame after the menu opens or closes the surface can be the whole
+    // screen, and drawn at the top it flashed there.
+    let plain = |shelf| iced::widget::container(shelf).center_x(Length::Fill).align_bottom(Length::Fill).into();
+    let Some(i) = panel.context else { return plain(shelf) };
+    let Some(app) = panel.apps.get(i) else { return plain(shelf) };
     // The item's menu, above it.
     use kindling::components as k;
     let look = Look::new(mode, panel.size_mode);
@@ -1442,7 +1573,7 @@ fn dock(panel: &Panel) -> Element<'_, Message> {
         .align_y(Alignment::End);
     let dock = iced::widget::container(iced::widget::column![iced::widget::mouse_area(menu).on_press(Message::CloseContext), shelf])
         .width(width)
-        .height(DOCK_MENU_HEIGHT);
+        .height(DOCK_MENU_HEIGHT + gap);
     // While the menu is open the dock covers the whole screen, clear, so a
     // click anywhere else closes the menu (clicks outside a surface never
     // reach it).

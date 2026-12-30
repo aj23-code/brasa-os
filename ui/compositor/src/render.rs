@@ -356,6 +356,27 @@ fn size_from_name(path: &Path) -> Option<(i32, i32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// Where to draw a panel. Right after a panel asks for a new size (or
+/// anchor), its last picture is still the old size until it draws again; that
+/// picture stays where it was drawn rather than spilling from the new place
+/// (the dock's full-screen picture, from while its menu was open, showed in
+/// the screen's bottom-right corner for a frame as the menu closed).
+fn layer_draw_loc(surface: &LayerSurface, geo: Rectangle<i32, Logical>) -> Point<i32, Logical> {
+    let configured = surface.layer_surface().with_pending_state(|s| s.size).unwrap_or_default();
+    // A pixel or two off is rounding (fractional scales), not an old picture.
+    let fits = configured.w <= 0 || configured.h <= 0 || ((configured.w - geo.size.w).abs() <= 2 && (configured.h - geo.size.h).abs() <= 2);
+    with_states(surface.wl_surface(), |states| {
+        let last = states.data_map.get_or_insert(|| std::cell::Cell::new(None::<Point<i32, Logical>>));
+        match last.get() {
+            Some(at) if !fits => at,
+            _ => {
+                last.set(Some(geo.loc));
+                geo.loc
+            }
+        }
+    })
+}
+
 /// The source rectangle that crops an image to cover a screen of another shape.
 pub fn cover_crop(image: Size<i32, Logical>, screen: Size<i32, Physical>) -> Rectangle<f64, Logical> {
     let (iw, ih) = (image.w as f64, image.h as f64);
@@ -654,7 +675,7 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
         let mut out = Vec::new();
         for surface in map.layers_on(layer).rev() {
             let Some(geo) = map.layer_geometry(surface) else { continue };
-            let loc = geo.loc.to_physical_precise_round(scale);
+            let loc = layer_draw_loc(surface, geo).to_physical_precise_round(scale);
             out.extend(
                 AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(surface, renderer, loc, scale, 1.0)
                     .into_iter()
@@ -778,7 +799,7 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
     for layer in layers {
         for surface in map.layers_on(*layer).rev() {
             let Some(geo) = map.layer_geometry(surface) else { continue };
-            let loc = geo.loc.to_physical_precise_round(scale);
+            let loc = layer_draw_loc(surface, geo).to_physical_precise_round(scale);
             let surface_elements =
                 AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(surface, renderer, loc, scale, 1.0);
             let root = Id::from_wayland_resource(surface.wl_surface());

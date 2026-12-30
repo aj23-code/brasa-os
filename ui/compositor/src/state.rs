@@ -90,6 +90,8 @@ pub struct Brasa {
     /// Toplevels that have not drawn their first frame yet. They are placed (and
     /// shown) once their size is known, so they open centred instead of jumping.
     pub unmapped: Vec<Window>,
+    /// The main display's connector, as last worked out (shell::keep_panels_on_main).
+    pub main_display: Option<String>,
     /// Minimised windows: out of the space (not drawn, no input) until restored.
     pub minimized: Vec<Window>,
     pub foreign_toplevels: crate::foreign_toplevel::ForeignToplevelState,
@@ -233,6 +235,7 @@ impl Brasa {
             space: Space::default(),
             popups: PopupManager::default(),
             unmapped: Vec::new(),
+            main_display: None,
             minimized: Vec::new(),
             foreign_toplevels,
             compositor_state,
@@ -337,9 +340,17 @@ impl Brasa {
         for window in &self.unmapped {
             window.send_frame(output, time, throttle, |_, _| Some(output.clone()));
         }
+        // Minimised windows get one a second (the throttle): Chromium-based
+        // apps (Claude, Steam) stall waiting for one and froze while minimised.
+        for window in &self.minimized {
+            window.send_frame(output, time, throttle, |_, _| None);
+        }
+        // A panel is on exactly one output: this one. (Its recorded primary
+        // output went stale when it moved to the main display, and it then got
+        // callbacks only once a second: the dock lagged.)
         let map = layer_map_for_output(output);
         for layer in map.layers() {
-            layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+            layer.send_frame(output, time, throttle, |_, _| Some(output.clone()));
         }
         drop(map);
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
@@ -644,9 +655,13 @@ impl WlrLayerShellHandler for Brasa {
     }
 
     fn new_layer_surface(&mut self, surface: WlrLayerSurface, wl_output: Option<WlOutput>, _layer: Layer, namespace: String) {
+        // The menu bar and dock go on the main display; other panels where
+        // they ask, else under the pointer.
+        let main = if crate::shell::is_main_panel(&namespace) { crate::shell::main_output(self) } else { None };
         let output = wl_output
             .as_ref()
             .and_then(Output::from_resource)
+            .or(main)
             .or_else(|| self.active_output())
             .or_else(|| self.space.outputs().next().cloned());
         let Some(output) = output else {

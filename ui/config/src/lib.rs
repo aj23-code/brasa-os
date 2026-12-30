@@ -378,6 +378,22 @@ pub struct Display {
     pub y: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
+    /// The main display: the menu bar and dock are on it (one screen has it;
+    /// none means the leftmost screen).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub main: bool,
+}
+
+/// A connected screen, for working out which is the main display.
+#[derive(Clone, Copy, Debug)]
+pub struct Screen<'a> {
+    /// As in `Display::id`: make, model and serial, or empty.
+    pub id: &'a str,
+    /// The connector, e.g. "DP-1".
+    pub connector: &'a str,
+    /// Where it is in the arrangement.
+    pub x: i32,
+    pub y: i32,
 }
 
 fn yes() -> bool {
@@ -389,6 +405,26 @@ impl Settings {
     /// connector name.
     pub fn display(&self, id: &str, connector: &str) -> Option<&Display> {
         self.displays.iter().find(|d| d.id == id).or_else(|| self.displays.iter().find(|d| d.id == connector))
+    }
+
+    /// The main display among these connected screens (its connector): the
+    /// one chosen in Settings, else the leftmost (then topmost).
+    pub fn main_display<'a>(&self, screens: &[Screen<'a>]) -> Option<&'a str> {
+        let chosen = screens.iter().find(|s| {
+            let id = if s.id.is_empty() { s.connector } else { s.id };
+            self.display(id, s.connector).is_some_and(|d| d.main)
+        });
+        chosen.or_else(|| screens.iter().min_by_key(|s| (s.x, s.y))).map(|s| s.connector)
+    }
+
+    /// Make the screen `id` the main display (and no other).
+    pub fn set_main_display(&mut self, id: &str) {
+        for d in &mut self.displays {
+            d.main = d.id == id;
+        }
+        if !self.displays.iter().any(|d| d.id == id) {
+            self.displays.push(Display { id: id.into(), enabled: true, width: None, height: None, refresh: None, x: None, y: None, scale: None, main: true });
+        }
     }
 
     pub fn parse(text: &str) -> Result<Settings, String> {
@@ -511,9 +547,28 @@ mod tests {
             notifications: Notifications::default(),
             tray: Tray::default(),
             night_light: NightLight { enabled: true, ..NightLight::default() },
-            displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0) }],
+            displays: vec![Display { id: "QEMU QEMU Monitor".into(), enabled: true, width: Some(1280), height: Some(800), refresh: Some(60.0), x: Some(0), y: Some(0), scale: Some(1.0), main: true }],
         };
         assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
+    }
+
+    #[test]
+    fn main_display_is_the_chosen_one_else_the_leftmost() {
+        let screens = [
+            Screen { id: "Dell U2720Q 123", connector: "DP-1", x: 1920, y: 0 },
+            Screen { id: "", connector: "HDMI-A-1", x: 0, y: 0 },
+        ];
+        let mut s = Settings::default();
+        assert_eq!(s.main_display(&screens), Some("HDMI-A-1"));
+        s.set_main_display("Dell U2720Q 123");
+        assert_eq!(s.main_display(&screens), Some("DP-1"));
+        // Chosen by connector when the screen gives no make or model.
+        s.set_main_display("HDMI-A-1");
+        assert_eq!(s.main_display(&screens), Some("HDMI-A-1"));
+        assert_eq!(s.displays.iter().filter(|d| d.main).count(), 1);
+        // The chosen screen unplugged: the leftmost one left.
+        assert_eq!(s.main_display(&screens[..1]), Some("DP-1"));
+        assert_eq!(s.main_display(&[]), None);
     }
 
     #[test]

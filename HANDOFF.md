@@ -41,8 +41,14 @@ Pushed in this round, from the user's first look at Brasa on real hardware:
   `sudo nixos-rebuild test --flake /etc/brasa#local --override-input brasa path:<this repo>`,
   then log out and back in (the compositor and xwayland-satellite only change
   with a new session). `test` lasts until the next restart.
-- Still open: whether Steam's close button works now (it may only hide the
-  window to the tray), and the general "clunky" feel (6).
+- Tried on Blaze (`nixos-rebuild test`): better, per the user. Steam's close
+  button and Big Picture work.
+- Left for later (the user: "not terrible"): a window brought back from the
+  tray (Steam's Library, Claude) shows black for about a second. Chromium-based
+  apps throw away a hidden window's picture and repaint it when shown. Possible
+  fix in the compositor: for a window shown again, wait for its second frame
+  (at most about half a second). New windows open cleanly (checked with Files).
+- Still open: the general "clunky" feel (6).
 
 ## First job on Blaze: the dynamic link error
 

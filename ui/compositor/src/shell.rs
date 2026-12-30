@@ -602,6 +602,7 @@ pub fn outputs_changed(state: &mut Brasa) {
     for output in &outputs {
         layer_map_for_output(output).arrange();
     }
+    keep_panels_on_main(state);
     let Some(first) = outputs.first().cloned() else { return };
     let windows: Vec<Window> = state.space.elements().cloned().collect();
     for window in windows {
@@ -662,6 +663,35 @@ pub fn restore_minimized(state: &mut Brasa, window: &Window) {
     state.space.map_element(window.clone(), loc, true);
     animate(state, window, crate::anim::Kind::Restore { from });
     focus_window(state, window, SERIAL_COUNTER.next_serial());
+    wake_restored(state, window);
+}
+
+/// A window an app minimised itself (Chromium's, Electron's: Claude, Steam)
+/// stays minimised in the app, and draws nothing, until a configure with the
+/// activated state comes; Wayland has no "restored" event. Send one even if
+/// the window was never marked inactive, and a frame callback now rather than
+/// at the next repaint, so it draws again straight away.
+fn wake_restored(state: &mut Brasa, window: &Window) {
+    let Some(toplevel) = window.toplevel() else { return };
+    let focused = state.seat.get_keyboard().and_then(|k| k.current_focus()).is_some_and(|f| &f == toplevel.wl_surface());
+    let activated = toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated));
+    if focused && !activated {
+        window.set_activated(true);
+    }
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_configure();
+    }
+    if let Some(output) = state.space.outputs_for_element(window).first().cloned() {
+        window.send_frame(&output, state.clock.now(), None, |_, _| Some(output.clone()));
+    }
+    tracing::info!(app = ?toplevel_app_id(window), focused, activated = toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated)), layer_focus = state.layer_focus.is_some(), "restored window woken");
+}
+
+fn toplevel_app_id(window: &Window) -> Option<String> {
+    let toplevel = window.toplevel()?;
+    with_states(toplevel.wl_surface(), |states| {
+        states.data_map.get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>().and_then(|d| d.lock().unwrap().app_id.clone())
+    })
 }
 
 /// Minimise the focused window (Super+M).
@@ -685,5 +715,70 @@ pub fn cycle_windows(state: &mut Brasa) {
     let bottom = state.space.elements().next().cloned();
     if let Some(window) = bottom {
         focus_window(state, &window, SERIAL_COUNTER.next_serial());
+    }
+}
+
+/// Panels that belong on the main display (the menu bar and the dock), by
+/// their layer-shell namespace.
+pub fn is_main_panel(namespace: &str) -> bool {
+    matches!(namespace, "kindling-bar" | "kindling-dock")
+}
+
+/// The main display: the one chosen in Settings > Displays, else the
+/// leftmost screen (`brasa_config::Settings::main_display`).
+pub fn main_output(state: &Brasa) -> Option<Output> {
+    let heads: Vec<_> = crate::backend::heads(state).into_iter().filter(|h| h.enabled).collect();
+    let ids: Vec<String> = heads
+        .iter()
+        .map(|h| [h.make.as_str(), h.model.as_str(), h.serial.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" "))
+        .collect();
+    let screens: Vec<brasa_config::Screen> = heads
+        .iter()
+        .zip(&ids)
+        .map(|(h, id)| brasa_config::Screen { id, connector: &h.name, x: h.position.0, y: h.position.1 })
+        .collect();
+    let name = state.settings.main_display(&screens)?.to_owned();
+    state.space.outputs().find(|o| o.name() == name).cloned()
+}
+
+/// The menu bar and dock stay on the main display: one on another screen
+/// (the main display changed, or a screen came or went) is moved there, and
+/// told its new size. (Closing it instead, for its service to start it again,
+/// didn't work: iced_layershell keeps running without the surface.) The main
+/// display's connector is also written to $XDG_RUNTIME_DIR/brasa/main-display
+/// for the dock (it hides only for windows there).
+pub fn keep_panels_on_main(state: &mut Brasa) {
+    let Some(main) = main_output(state) else { return };
+    let name = main.name();
+    if state.main_display.as_deref() != Some(name.as_str()) {
+        tracing::info!(output = name, "main display");
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("brasa")) {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("main-display"), &name);
+        }
+        state.main_display = Some(name);
+    }
+    let mut moved = false;
+    for output in state.space.outputs().cloned().collect::<Vec<_>>() {
+        if output == main {
+            continue;
+        }
+        let stray: Vec<_> = layer_map_for_output(&output).layers().filter(|l| is_main_panel(l.namespace())).cloned().collect();
+        if stray.is_empty() {
+            continue;
+        }
+        for layer in &stray {
+            tracing::info!(from = output.name(), to = main.name(), namespace = layer.namespace(), "panel moved to the main display");
+            layer_map_for_output(&output).unmap_layer(layer);
+            if let Err(err) = layer_map_for_output(&main).map_layer(layer) {
+                tracing::warn!("panel not moved: {err}");
+            }
+        }
+        layers_changed(state, &output);
+        moved = true;
+    }
+    if moved {
+        layers_changed(state, &main);
+        state.queue_redraw_all();
     }
 }

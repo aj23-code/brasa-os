@@ -42,6 +42,8 @@ pub fn check(state: &mut Brasa) {
         apply_input(state);
     }
     if displays_changed {
+        // The main display may be another screen now.
+        crate::shell::keep_panels_on_main(state);
         let changes = saved_changes(state);
         if !changes.is_empty() {
             if let Err(err) = crate::backend::apply_heads(state, &changes, false) {
