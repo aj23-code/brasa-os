@@ -5,6 +5,8 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **User guide for the desktop:** docs/using.md gains *Getting around the desktop* (a table of every keyboard shortcut, windows and snapping, the dock, the main display), and docs/gaming.md *Playing games on the desktop* (which screen, display modes, the mouse, hiding the dock), both in plain language; the README's documentation table points to them.
+
 - **Early-status note brought up to date:** the README and each release's notes no longer say Brasa has only run in a virtual machine; it runs day to day on a real desktop PC (Blaze). The installer is still only tried in the VM.
 
 - **HANDOFF.md:** a note for picking the work up on the Blaze PC (the dynamic link error first, then the Steam list); to be deleted once done.

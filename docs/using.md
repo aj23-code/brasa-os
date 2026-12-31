@@ -1,6 +1,50 @@
 # Using Brasa
 
-Brasa is built on NixOS, so a few things work differently from other Linux systems.
+Brasa is built on NixOS, so a few things work differently from other Linux systems. The desktop itself works much like Windows; [Getting around the desktop](#getting-around-the-desktop) covers it first.
+
+## Getting around the desktop
+
+### Keyboard shortcuts
+
+Super is the Windows key.
+
+| Shortcut | What it does |
+|---|---|
+| Super (tap) | Open or close the app menu, like Start |
+| Alt+Tab | Switch windows. Hold Alt for a panel of window cards with live pictures; Tab, Shift+Tab or the arrow keys move the pick, letting go of Alt goes to it, Escape cancels. A quick Alt+Tab goes back to the last window. With only one window open, it goes to the desktop and back |
+| Super+D | Show the desktop; again brings the windows back |
+| Super+E | File manager |
+| Super+I | Settings |
+| Super+Enter | Terminal |
+| Super+L | Lock |
+| Super+V | Clipboard history |
+| Print or Super+Shift+S | Screenshot of an area (Shift+Print: every screen) |
+| Super+Q or Alt+F4 | Close the window |
+| Super+M | Minimise |
+| Super+Up / Super+Down | Maximise / restore (Down also un-snaps) |
+| Super+Left / Super+Right | Snap to that half of the screen; again moves on to the next screen |
+| Super+Shift+Left / Right | Move the window to the next screen |
+| Super+F | Full screen |
+| Super+Tab | Next window |
+| Super+drag / Super+right-drag | Move / resize a window from anywhere in it |
+
+### Windows
+
+- **Title bars:** drag to move, double-click to maximise, and buttons to minimise, maximise and close. Drag a window's edges to resize it.
+- **Snapping:** drag a window by its title bar against the left or right edge of a screen to fill that half, or against the top to maximise it. A highlight shows where it will go. Drag it away to get its earlier size back. Where two screens meet, let go right at the edge to snap, or keep going to move the window across.
+- **New windows** open on the main display.
+
+### The dock
+
+- **Clicking an app's icon** starts it, brings its window up, or sends it down to the dock if it is already in front. With several windows, clicking shows them all.
+- **Previews:** resting the pointer on an icon shows live pictures of its windows. Click one to bring it up, or its × to close just that window.
+- **Under each icon:** a dot means one window is open, a short line means several.
+- **Right-click an icon** for New window, the app's own actions (such as a private window in a browser), Keep in dock or Remove from dock, and Close window (Close all windows when there are several).
+- **Hiding:** the dock slides away while a maximised or full-screen window is in front on the main display, leaving a small tab; push the pointer against the bottom edge to bring it back. To keep it hidden all the time, turn on Settings > Appearance > Dock > *Hide the dock automatically*.
+
+### More than one screen
+
+The menu bar and dock stay on the **main display**, and new windows and games open there. Choose it in Settings > Displays with *Use as main display*; without a choice it's the leftmost screen. Changing it moves the bar and dock straight away.
 
 ## How NixOS is different
 

@@ -57,11 +57,11 @@ Write it to a USB stick, boot from it and follow the installer. New to NixOS? Re
 
 | | |
 |---|---|
-| [Using Brasa](docs/using.md) | Installing apps and programs, where the configuration lives (`/etc/brasa`, not `/etc/nixos`), updates and going back; written for people new to NixOS |
+| [Using Brasa](docs/using.md) | Getting around the desktop (shortcuts, windows, the dock, several screens), installing apps and programs, where the configuration lives (`/etc/brasa`, not `/etc/nixos`), updates and going back; written for people new to NixOS |
 | [The desktop](docs/desktop.md) | Compositor, shortcuts, login and lock, screenshots, clipboard, app theming |
 | [Kindling](docs/kindling.md) | The UI library and the shell's panels: bar and tray, dock, menus, notifications |
 | [Settings](docs/settings.md) | Every Settings page and how it works |
-| [Gaming](docs/gaming.md) | Blaze's gaming pieces, VRR and HDR, and game mode for Spark |
+| [Gaming](docs/gaming.md) | Playing games on the desktop (screens, display modes, the mouse), Blaze's gaming pieces, VRR and HDR, and game mode for Spark |
 | [Installing and booting](docs/installing.md) | Manual install, the boot menu, SSH |
 | [Privacy](docs/privacy.md) | Everything a Brasa machine contacts, and why |
 | [Direction](docs/direction.md) | Where Brasa is heading and why |
