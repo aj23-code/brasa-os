@@ -104,7 +104,11 @@ fn pid_file() -> std::path::PathBuf {
 fn open_menu() -> Option<String> {
     let pid = std::fs::read_to_string(pid_file()).ok()?.trim().to_string();
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-    (comm.trim() == "kindling-panel-" && pid != std::process::id().to_string()).then_some(pid)
+    // The same program as this one, by the name the system gives it: the
+    // wrapper's (".kindling-panel") when started by name, as the Super key
+    // does, or "kindling-panel-" when started by path, as the bar does.
+    let ours = |c: &str| c.trim().trim_start_matches('.').starts_with("kindling-pane");
+    (ours(&comm) && pid != std::process::id().to_string()).then_some(pid)
 }
 
 pub fn run(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershell::Error> {

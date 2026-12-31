@@ -339,6 +339,10 @@ pub struct Dock {
     /// Brasa's own choice (files, terminal, browser, store, settings).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Vec<String>>,
+    /// Keep the dock hidden until the pointer reaches the bottom of the
+    /// screen (unset: hidden only behind a maximised or full-screen window).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub autohide: bool,
 }
 
 /// The bar's tray of background-app icons.
@@ -543,7 +547,7 @@ mod tests {
             power: Power { power_button: PowerAction::Sleep, lid: PowerAction::Nothing },
             input: Input { keyboard_layouts: vec!["us".into(), "de:nodeadkeys".into()], touchpad_tap: false, ..Input::default() },
             apps: Apps { terminal: Some("foot".into()) },
-            dock: Dock { pinned: Some(vec!["firefox.desktop".into()]) },
+            dock: Dock { pinned: Some(vec!["firefox.desktop".into()]), autohide: false },
             notifications: Notifications::default(),
             tray: Tray::default(),
             night_light: NightLight { enabled: true, ..NightLight::default() },

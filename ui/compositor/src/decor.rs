@@ -153,6 +153,18 @@ impl Painter {
         MemoryRenderBuffer::from_slice(pixmap.data(), Fourcc::Abgr8888, (w as i32, h as i32), s, Transform::Normal, None)
     }
 
+    /// A line of text centred in a `width` x `height` box (logical px), at
+    /// `scale`, on nothing: Alt+Tab's card titles.
+    pub fn paint_label(&mut self, theme: &Theme, text: &str, width: i32, height: i32, scale: i32) -> MemoryRenderBuffer {
+        let s = scale.max(1);
+        let (w, h) = ((width.max(1) * s) as u32, (height.max(1) * s) as u32);
+        let mut pixmap = Pixmap::new(w, h).expect("label size");
+        if self.has_fonts && !text.is_empty() {
+            self.draw_title(&mut pixmap, text, w as f32, s as f32, theme.title_text);
+        }
+        MemoryRenderBuffer::from_slice(pixmap.data(), Fourcc::Abgr8888, (w as i32, h as i32), s, Transform::Normal, None)
+    }
+
     fn draw_title(&mut self, pixmap: &mut Pixmap, title: &str, max_w: f32, sf: f32, color: Rgba) {
         let metrics = Metrics::new(TITLE_SIZE * sf, 20.0 * sf);
         let attrs = Attrs::new().family(Family::Name(&self.family)).weight(Weight::MEDIUM);

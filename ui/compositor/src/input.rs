@@ -1,13 +1,21 @@
 //! Keyboard, mouse and touchpad input: shortcuts, focus, title bars and edges.
 //!
-//! Shortcuts (Super is the Windows/Command key):
-//!   Super+Enter            open a terminal (chosen in Settings, else BRASA_TERMINAL: COSMIC Terminal in the Brasa session)
-//!   Super+Q, Alt+F4        close the focused window
+//! Shortcuts (Super is the Windows/Command key), much as on Windows:
+//!   Super (tapped alone)   open or close the app menu
+//!   Alt+Tab                switch windows (Alt+Shift+Tab: backwards); let go of Alt to stay
 //!   Super+Tab              next window
-//!   Super+Up / Super+Down  maximise / restore
+//!   Super+Enter            open a terminal (chosen in Settings, else BRASA_TERMINAL: COSMIC Terminal in the Brasa session)
+//!   Super+E                open the file manager
+//!   Super+I                open Settings
+//!   Super+D                show the desktop (again: bring the windows back)
+//!   Super+Q, Alt+F4        close the focused window
+//!   Super+Up / Super+Down  maximise / restore (Down on a snapped window: restore)
+//!   Super+Left / Right     snap to that half of the screen (again: to the next screen)
+//!   Super+Shift+Left/Right move the window to the next screen
 //!   Super+F                full screen on/off
 //!   Super+M                minimise (the dock brings it back)
-//!   Print                  screenshot of an area (Shift+Print: every screen)
+//!   Super+L                lock the screen
+//!   Print, Super+Shift+S   screenshot of an area (Shift+Print: every screen)
 //!   Super+V                clipboard history
 //!   Super+drag             move a window from anywhere in it; Super+right-drag resizes
 //!   Ctrl+Alt+F1..F12       switch to another console (on a real session)
@@ -79,7 +87,27 @@ enum Action {
     Screenshot(bool),
     /// Super+V: clipboard history.
     Clipboard,
+    /// Super tapped alone: the app menu (a second tap closes it).
+    AppMenu,
+    /// Alt+Tab (`true`: Alt+Shift+Tab, backwards); also the arrow keys
+    /// while it is open.
+    Switch(bool),
+    /// Alt let go (or Enter) while Alt+Tab is open: go to the window picked.
+    SwitchCommit,
+    /// Escape while Alt+Tab is open.
+    SwitchCancel,
+    /// Super+E: the file manager.
+    Files,
+    /// Super+I: Settings.
+    Settings,
+    /// Super+D: show the desktop, or bring the windows back.
+    ShowDesktop,
+    /// Super+Left / Super+Right (`true`: right).
+    SnapSide(bool),
+    /// Super+Shift+Left / Right (`true`: right): to the next screen.
+    MoveScreen(bool),
 }
+
 
 /// Remembered between events.
 #[derive(Default)]
@@ -87,6 +115,14 @@ pub struct InputState {
     last_title_click: Option<(Instant, Point<f64, Logical>)>,
     /// Super was held at the start of the current pointer drag.
     pub suppressed_keys: Vec<u32>,
+    /// Super is down and nothing else was pressed since: let go, it opens
+    /// the app menu.
+    super_tap: bool,
+    /// The windows Super+D minimised (front first), to bring back on the next.
+    pub desktop_shown: Vec<Window>,
+    /// Run once the key event is passed on (a let-go of Super or Alt goes
+    /// to the app too, so the app doesn't think it is still held).
+    after_key: Option<Action>,
 }
 
 impl Brasa {
@@ -152,7 +188,18 @@ impl Brasa {
         let kiosk = self.config.mode == ShellMode::Kiosk;
         let action = keyboard.input::<Option<Action>, _>(self, code, state, serial, time, |data, mods, handle| {
             let raw = code.raw();
+            let sym = handle.modified_sym().raw();
+            let is_super = sym == keysyms::KEY_Super_L || sym == keysyms::KEY_Super_R;
+            let is_alt = sym == keysyms::KEY_Alt_L || sym == keysyms::KEY_Alt_R || sym == keysyms::KEY_Meta_L || sym == keysyms::KEY_Meta_R;
             if state == KeyState::Released {
+                // Super tapped alone: the app menu. Alt let go: Alt+Tab ends
+                // on the window picked.
+                if is_super && std::mem::take(&mut data.input.super_tap) && !kiosk && !data.lock.locked {
+                    data.input.after_key = Some(Action::AppMenu);
+                }
+                if is_alt && !mods.alt && data.switcher.is_some() {
+                    data.input.after_key = Some(Action::SwitchCommit);
+                }
                 // Swallow the release of a key whose press was a shortcut.
                 if let Some(i) = data.input.suppressed_keys.iter().position(|k| *k == raw) {
                     data.input.suppressed_keys.swap_remove(i);
@@ -160,7 +207,22 @@ impl Brasa {
                 }
                 return FilterResult::Forward;
             }
-            let sym = handle.modified_sym().raw();
+            // Any other key with Super down (Super+E, Shift+Super...) is not a tap.
+            data.input.super_tap = is_super && !mods.ctrl && !mods.alt && !mods.shift;
+            // Alt+Tab open: the arrows move the pick, Enter goes, Escape leaves.
+            if data.switcher.is_some() {
+                let a = match sym {
+                    keysyms::KEY_Left | keysyms::KEY_Up => Some(Action::Switch(true)),
+                    keysyms::KEY_Right | keysyms::KEY_Down => Some(Action::Switch(false)),
+                    keysyms::KEY_Return | keysyms::KEY_KP_Enter => Some(Action::SwitchCommit),
+                    keysyms::KEY_Escape => Some(Action::SwitchCancel),
+                    _ => None,
+                };
+                if let Some(a) = a {
+                    data.input.suppressed_keys.push(raw);
+                    return FilterResult::Intercept(Some(a));
+                }
+            }
             // Locked: like a kiosk, only console switching and quitting.
             let action = shortcut(mods, sym, handle.raw_latin_sym_or_raw_current_sym().map(|s| s.raw()), kiosk || data.lock.locked);
             match action {
@@ -172,6 +234,9 @@ impl Brasa {
             }
         });
         if let Some(Some(action)) = action {
+            self.run(action);
+        }
+        if let Some(action) = self.input.after_key.take() {
             self.run(action);
         }
     }
@@ -187,12 +252,38 @@ impl Brasa {
             Action::PowerButton => crate::power::button(self),
             Action::Screenshot(all) => crate::spawn(&["brasa-screenshot".to_string(), if all { "screen" } else { "area" }.to_string()], &self.socket_name),
             Action::Clipboard => crate::spawn(&["kindling-panel-test".to_string(), "clipboard".to_string()], &self.socket_name),
+            // The menu is the shell's program again; run a second time, it closes.
+            Action::AppMenu => crate::spawn(&["kindling-panel-test".to_string(), "apps".to_string()], &self.socket_name),
+            // The file manager chosen for folders (xdg-open), at home.
+            Action::Files => {
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+                crate::spawn(&["xdg-open".to_string(), home], &self.socket_name)
+            }
+            Action::Settings => crate::spawn(&["brasa-settings".to_string()], &self.socket_name),
+            Action::Switch(back) => crate::switcher::step(self, back),
+            Action::SwitchCommit => crate::switcher::commit(self),
+            Action::SwitchCancel => crate::switcher::cancel(self),
+            Action::ShowDesktop => shell::toggle_desktop(self),
+            Action::SnapSide(right) => {
+                if let Some(w) = self.focused_window() {
+                    shell::snap_to_side(self, &w, right);
+                }
+            }
+            Action::MoveScreen(right) => {
+                if let Some(w) = self.focused_window() {
+                    shell::move_to_next_screen(self, &w, right);
+                }
+            }
             Action::Close => shell::close_focused(self),
             Action::Minimize => shell::minimize_focused(self),
             Action::Cycle => shell::cycle_windows(self),
             Action::Maximize | Action::Restore => {
                 if let Some(w) = self.focused_window() {
-                    shell::set_maximized(self, &w, action == Action::Maximize);
+                    if action == Action::Restore && shell::is_tiled(&w) {
+                        shell::unsnap(self, &w);
+                    } else {
+                        shell::set_maximized(self, &w, action == Action::Maximize);
+                    }
                 }
             }
             Action::Fullscreen => {
@@ -248,7 +339,7 @@ impl Brasa {
             return hit;
         }
         let windows: Vec<&Window> = self.space.elements_for_output(&output).collect();
-        let fullscreen_on_top = windows.last().map(|w| shell::is_fullscreen(w)).unwrap_or(false);
+        let fullscreen_on_top = windows.last().map(|w| shell::covers_screen(&self.space, w)).unwrap_or(false);
         if !fullscreen_on_top {
             if let Some(hit) = layer_hit(Layer::Top) {
                 return hit;
@@ -329,8 +420,26 @@ impl Brasa {
         };
         self.update_hover(&under);
         let pointer = self.pointer.clone();
-        pointer.motion(self, focus, &MotionEvent { location: pos, serial, time });
+        pointer.motion(self, focus.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
+        // A game's pointer lock or confinement is switched off when the
+        // pointer leaves it (smithay does that); switch it back on when the
+        // pointer is over the game again, or it never would be.
+        if let Some((surface, origin)) = focus {
+            with_pointer_constraint(&surface, &pointer, |constraint| {
+                if let Some(c) = constraint {
+                    if !c.is_active() {
+                        let inside = match c.region() {
+                            Some(r) => r.contains((pos - origin).to_i32_round()),
+                            None => true,
+                        };
+                        if inside {
+                            c.activate();
+                        }
+                    }
+                }
+            });
+        }
         self.queue_redraw_all();
     }
 
@@ -445,6 +554,22 @@ impl Brasa {
         let pointer = self.pointer.clone();
         let pos = pointer.current_location();
         let mods = self.seat.get_keyboard().map(|k| k.modifier_state()).unwrap_or_default();
+        if state == ButtonState::Pressed {
+            self.input.super_tap = false;
+        }
+        // Alt+Tab's panel showing: a click on a card goes to that window;
+        // anywhere else does nothing while it is open.
+        if self.switcher.as_ref().is_some_and(|s| s.shown) {
+            if state == ButtonState::Pressed {
+                if let Some(i) = crate::switcher::card_at(self, pos) {
+                    if let Some(s) = self.switcher.as_mut() {
+                        s.index = i;
+                    }
+                    crate::switcher::commit(self);
+                }
+            }
+            return;
+        }
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             let under = self.under(pos);
@@ -607,8 +732,19 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
     if mods.alt && !mods.ctrl && !mods.logo && key == keysyms::KEY_F4 {
         return Some(Action::Close);
     }
+    if mods.alt && !mods.ctrl && !mods.logo && (key == keysyms::KEY_Tab || sym == keysyms::KEY_ISO_Left_Tab) {
+        return Some(Action::Switch(mods.shift));
+    }
     if !mods.logo || mods.ctrl || mods.alt {
         return None;
+    }
+    if mods.shift {
+        return match key {
+            keysyms::KEY_s | keysyms::KEY_S => Some(Action::Screenshot(false)),
+            keysyms::KEY_Left => Some(Action::MoveScreen(false)),
+            keysyms::KEY_Right => Some(Action::MoveScreen(true)),
+            _ => None,
+        };
     }
     match key {
         keysyms::KEY_Return | keysyms::KEY_KP_Enter => Some(Action::Terminal),
@@ -620,6 +756,11 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
         keysyms::KEY_m | keysyms::KEY_M => Some(Action::Minimize),
         keysyms::KEY_l | keysyms::KEY_L => Some(Action::Lock),
         keysyms::KEY_v | keysyms::KEY_V => Some(Action::Clipboard),
+        keysyms::KEY_e | keysyms::KEY_E => Some(Action::Files),
+        keysyms::KEY_i | keysyms::KEY_I => Some(Action::Settings),
+        keysyms::KEY_d | keysyms::KEY_D => Some(Action::ShowDesktop),
+        keysyms::KEY_Left => Some(Action::SnapSide(false)),
+        keysyms::KEY_Right => Some(Action::SnapSide(true)),
         _ => None,
     }
 }

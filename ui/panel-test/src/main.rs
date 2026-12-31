@@ -97,6 +97,9 @@ struct Panel {
     now: DateTime<Local>,
     /// The pinned apps; `apps` adds the unpinned ones that have windows.
     pinned: Vec<App>,
+    /// Settings > Appearance: the dock stays hidden until the pointer
+    /// reaches the bottom of the screen.
+    dock_autohide: bool,
     /// When to look the dock's icons up again (after a look change).
     icons_due: Option<std::time::Instant>,
     /// The app-menu button's icon, at the start of the dock.
@@ -429,6 +432,7 @@ fn main() -> Result<(), iced_layershell::Error> {
                 size_mode,
                 now: Local::now(),
                 pinned: dock_apps.clone(),
+                dock_autohide: apps::dock_autohide(),
                 icons_due: None,
                 menu_icon: apps::menu_icon(),
                 dock_watch: config::Watch::new(config::path()),
@@ -728,8 +732,9 @@ fn dock_pointer(event: iced::Event, _: iced::event::Status, _: iced::window::Id)
 }
 
 /// Whether the dock should be out of the way: the focused window is
-/// maximised or full screen, and nobody is using the dock (the pointer is
-/// off it for a moment, no menu open, nothing dragged).
+/// maximised or full screen (or the dock is set to hide always), and nobody
+/// is using the dock (the pointer is off it for a moment, no menu open,
+/// nothing dragged).
 fn dock_should_hide(panel: &Panel) -> bool {
     // Only for a window on the main display (the dock's screen), which the
     // compositor names in $XDG_RUNTIME_DIR/brasa/main-display.
@@ -745,7 +750,7 @@ fn dock_should_hide(panel: &Panel) -> bool {
         || panel.strip.is_some()
         || panel.drag.is_some()
         || panel.dock_left.is_some_and(|t| t.elapsed() < DOCK_HIDE_DELAY);
-    fills && !in_use
+    (fills || panel.dock_autohide) && !in_use
 }
 
 /// Point the dock's slide at shown or hidden.
@@ -949,6 +954,8 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             // Apps kept or taken off from the app menu (or the dock itself).
             if panel.part == Part::Dock && panel.dock_watch.changed() && panel.drag.is_none() {
                 panel.pinned = apps::dock_apps();
+                panel.dock_autohide = apps::dock_autohide();
+                aim_dock_hide(panel);
                 return refresh_dock(panel, false);
             }
         }

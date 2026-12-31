@@ -77,7 +77,10 @@ fn snapshot(state: &Brasa, window: &Window) -> Snapshot {
             .unwrap_or_default()
     });
     let activated = toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated));
-    let (minimized, maximized, fullscreen) = WindowData::with(window, |d| (d.minimized, d.maximized, d.fullscreen));
+    let (minimized, maximized) = WindowData::with(window, |d| (d.minimized, d.maximized));
+    // A borderless window covering a screen counts as full screen (the dock
+    // keeps out of a game's way either way).
+    let fullscreen = crate::shell::covers_screen(&state.space, window);
     let outputs = if minimized { Vec::new() } else { state.space.outputs_for_element(window) };
     Snapshot { title, app_id, activated, minimized, maximized, fullscreen, outputs }
 }

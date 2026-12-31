@@ -688,12 +688,12 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, window_preview, snap_preview, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, window_preview, snap_preview, switcher, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
     let blur = (!gpu.software && std::env::var_os("BRASA_NO_BLUR").is_none()).then_some(blur_cache);
-    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock, minimizing: minimized, closing, snap: snap_preview.clone() };
+    let mut scene = Scene { space, theme, wallpaper, cursors, cursor_status, pointer, dnd_icon: dnd_icon.as_ref(), time, show_cursor: true, blur, lock, minimizing: minimized, closing, snap: snap_preview.clone(), switcher: switcher.as_ref() };
     let mut elements = render::output_elements(&mut gpu.renderer, &mut scene, &output);
     set_vrr(surface, vrr_wanted(scene.space, &output));
     let clear = render::clear_color(theme);

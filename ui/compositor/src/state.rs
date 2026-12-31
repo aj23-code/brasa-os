@@ -138,6 +138,8 @@ pub struct Brasa {
     pub window_preview: crate::window_preview::WindowPreviewState,
     /// Where a window being dragged would snap to (drawn under it), if anywhere.
     pub snap_preview: Option<(Rectangle<i32, Logical>, Window)>,
+    /// Alt+Tab, while it is held.
+    pub switcher: Option<crate::switcher::Switcher>,
 
     pub seat: Seat<Brasa>,
     pub pointer: PointerHandle<Brasa>,
@@ -275,6 +277,7 @@ impl Brasa {
             screencopy,
             window_preview,
             snap_preview: None,
+            switcher: None,
             seat,
             pointer,
             cursor_status: CursorImageStatus::default_named(),

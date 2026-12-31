@@ -451,6 +451,12 @@ pub fn dock_apps() -> Vec<App> {
     }
 }
 
+/// Settings > Appearance: keep the dock hidden until the pointer reaches
+/// the bottom of the screen.
+pub fn dock_autohide() -> bool {
+    config::load_from(&config::path()).0.dock.autohide
+}
+
 fn pinned_ids_saved() -> Option<Vec<String>> {
     config::load_from(&config::path()).0.dock.pinned
 }

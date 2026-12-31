@@ -80,6 +80,20 @@ pub fn is_fullscreen(window: &Window) -> bool {
     WindowData::with(window, |d| d.fullscreen)
 }
 
+/// Full screen, or a window without a title bar covering a whole screen (a
+/// game in "windowed full screen", borderless): either is drawn over the
+/// bar and dock while it is in front, and the dock is told it is full screen.
+pub fn covers_screen(space: &smithay::desktop::Space<Window>, window: &Window) -> bool {
+    if is_fullscreen(window) {
+        return true;
+    }
+    if WindowData::with(window, |d| d.ssd || d.minimized) {
+        return false;
+    }
+    let Some(geo) = space.element_geometry(window) else { return false };
+    space.outputs().any(|o| space.output_geometry(o).is_some_and(|g| geo.contains_rect(g)))
+}
+
 pub fn has_titlebar(window: &Window) -> bool {
     WindowData::with(window, |d| d.ssd && !d.fullscreen)
 }
@@ -624,8 +638,168 @@ pub fn unsnap_under_pointer(state: &mut Brasa, window: &Window, pointer: Point<f
     state.space.map_element(window.clone(), (x as i32, geo.loc.y), true);
 }
 
+/// Super+D (and Alt+Tab with one window): minimise every window, or, with
+/// none showing, bring back the ones this put away.
+pub fn toggle_desktop(state: &mut Brasa) {
+    let shown: Vec<Window> = state.space.elements().cloned().collect();
+    if shown.is_empty() {
+        let mut back = std::mem::take(&mut state.input.desktop_shown);
+        // Alt+Tab with the one window minimised some other way: bring it back.
+        if back.is_empty() && state.minimized.len() == 1 {
+            back = state.minimized.clone();
+        }
+        // Back to front, so the front one ends up in front.
+        for w in back.iter().rev() {
+            restore_minimized(state, w);
+        }
+    } else {
+        for w in &shown {
+            minimize(state, w);
+        }
+        // Front first.
+        state.input.desktop_shown = shown.into_iter().rev().collect();
+    }
+}
+
 pub fn is_tiled(window: &Window) -> bool {
     WindowData::with(window, |d| d.tiled)
+}
+
+/// The screen next to `output` on that side (`true`: right): the nearest
+/// whose middle is that way.
+fn screen_beside(state: &Brasa, output: &Output, right: bool) -> Option<Output> {
+    let here = state.space.output_geometry(output)?;
+    let mid = |g: Rectangle<i32, Logical>| (g.loc.x + g.size.w / 2, g.loc.y + g.size.h / 2);
+    let (hx, hy) = mid(here);
+    state
+        .space
+        .outputs()
+        .filter(|o| *o != output)
+        .filter_map(|o| state.space.output_geometry(o).map(|g| (o.clone(), mid(g))))
+        .filter(|(_, (x, _))| if right { *x > hx } else { *x < hx })
+        .min_by_key(|(_, (x, y))| (x - hx).abs() + (y - hy).abs())
+        .map(|(o, _)| o)
+}
+
+/// Which half a snapped window fills, if it is snapped.
+fn snapped_edge(state: &Brasa, window: &Window, output: &Output) -> Option<SnapEdge> {
+    if !is_tiled(window) {
+        return None;
+    }
+    let area = usable_area(state, output);
+    let geo = state.space.element_geometry(window)?;
+    Some(if geo.loc.x <= area.loc.x + area.size.w / 4 { SnapEdge::Left } else { SnapEdge::Right })
+}
+
+/// Super+Left / Super+Right: fill that half of the window's screen. Already
+/// there, it goes on to the next screen that way, on the side nearest; a
+/// window snapped the other way comes back to where it was.
+pub fn snap_to_side(state: &mut Brasa, window: &Window, right: bool) {
+    if state.config.mode == ShellMode::Kiosk || is_fullscreen(window) {
+        return;
+    }
+    let Some(output) = output_for_window(state, window) else { return };
+    let edge = if right { SnapEdge::Right } else { SnapEdge::Left };
+    let (target, edge) = match snapped_edge(state, window, &output) {
+        Some(e) if e == edge => match screen_beside(state, &output, right) {
+            Some(next) => (next, if right { SnapEdge::Left } else { SnapEdge::Right }),
+            None => return,
+        },
+        Some(_) => {
+            unsnap(state, window);
+            return;
+        }
+        None => (output, edge),
+    };
+    if is_maximized(window) {
+        // Keep where it was before it was maximised as where it goes back to.
+        let restore = WindowData::with(window, |d| {
+            d.maximized = false;
+            d.title_dirty = true;
+            d.restore.take()
+        });
+        if let Some(t) = window.toplevel() {
+            t.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Maximized));
+        }
+        if let Some(r) = restore {
+            state.space.map_element(window.clone(), r.loc, false);
+            WindowData::with(window, |d| d.restore = Some(r));
+            snap_keeping_restore(state, window, &target, edge);
+            return;
+        }
+    }
+    let area = snap_area(usable_area(state, &target), edge);
+    snap(state, window, Snap { edge, area });
+}
+
+/// Snap, but keep the restore place already held (from before a maximise).
+fn snap_keeping_restore(state: &mut Brasa, window: &Window, output: &Output, edge: SnapEdge) {
+    WindowData::with(window, |d| d.tiled = true);
+    let area = snap_area(usable_area(state, output), edge);
+    snap(state, window, Snap { edge, area });
+}
+
+/// Super+Down on a snapped window: back to its size and place from before.
+pub fn unsnap(state: &mut Brasa, window: &Window) {
+    if let Some(loc) = state.space.element_location(window) {
+        let from = crate::render::frame_rect(window, loc).to_f64();
+        animate(state, window, crate::anim::Kind::Resize { from });
+    }
+    let restore = WindowData::with(window, |d| {
+        d.tiled = false;
+        d.title_dirty = true;
+        d.restore.take()
+    });
+    let Some(r) = restore else { return };
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|s| s.size = Some(r.size));
+    toplevel.send_pending_configure();
+    state.space.map_element(window.clone(), r.loc, true);
+    state.queue_redraw_all();
+}
+
+/// Super+Shift+Left / Right: the window to the next screen that way, at the
+/// same place relative to the screen; maximised, snapped or full screen, it
+/// is so on the new one.
+pub fn move_to_next_screen(state: &mut Brasa, window: &Window, right: bool) {
+    if state.config.mode == ShellMode::Kiosk {
+        return;
+    }
+    let Some(output) = output_for_window(state, window) else { return };
+    let Some(target) = screen_beside(state, &output, right) else { return };
+    if is_fullscreen(window) {
+        set_fullscreen(state, window, true, Some(target));
+        return;
+    }
+    let (Some(from), Some(to)) = (state.space.output_geometry(&output), state.space.output_geometry(&target)) else { return };
+    let edge = snapped_edge(state, window, &output);
+    let Some(loc) = state.space.element_location(window) else { return };
+    // Same place relative to the screen, scaled for a screen of another
+    // size, kept on it.
+    let size = window.geometry().size;
+    let fx = (loc.x - from.loc.x) as f64 / from.size.w.max(1) as f64;
+    let fy = (loc.y - from.loc.y) as f64 / from.size.h.max(1) as f64;
+    let x = (to.loc.x + (fx * to.size.w as f64) as i32).min(to.loc.x + (to.size.w - size.w).max(0));
+    let y = (to.loc.y + (fy * to.size.h as f64) as i32).min(to.loc.y + (to.size.h - size.h).max(0));
+    let frame = crate::render::frame_rect(window, loc).to_f64();
+    animate(state, window, crate::anim::Kind::Resize { from: frame });
+    // Where it goes back to moves with it.
+    WindowData::with(window, |d| {
+        if let Some(r) = d.restore.as_mut() {
+            r.loc.x += to.loc.x - from.loc.x;
+            r.loc.y += to.loc.y - from.loc.y;
+            r.loc.x = r.loc.x.clamp(to.loc.x, to.loc.x + (to.size.w - r.size.w).max(0));
+            r.loc.y = r.loc.y.clamp(to.loc.y, to.loc.y + (to.size.h - r.size.h).max(0));
+        }
+    });
+    state.space.map_element(window.clone(), (x, y), true);
+    if is_maximized(window) {
+        fit_maximized(state, window);
+    } else if let Some(edge) = edge {
+        let area = snap_area(usable_area(state, &target), edge);
+        snap(state, window, Snap { edge, area });
+    }
+    state.queue_redraw_all();
 }
 
 /// Dragging a maximised window by its title bar: restore its size and keep the
@@ -652,7 +826,9 @@ pub fn set_fullscreen(state: &mut Brasa, window: &Window, fullscreen: bool, outp
         let geo = state.space.output_geometry(&output).unwrap_or_default();
         let current = state.space.element_geometry(window);
         WindowData::with(window, |d| {
-            if !d.maximized {
+            // Already full screen (moved to another screen): keep where it
+            // goes back to.
+            if !d.maximized && !d.fullscreen {
                 d.restore = current;
             }
             d.fullscreen = true;

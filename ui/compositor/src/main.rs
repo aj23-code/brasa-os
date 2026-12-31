@@ -25,6 +25,7 @@ mod screencopy;
 mod window_preview;
 mod settings;
 mod shell;
+mod switcher;
 mod state;
 mod theme;
 mod power;

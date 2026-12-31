@@ -400,6 +400,7 @@ pub fn prepare(state: &mut Brasa, output: &Output) {
     // would otherwise be left out of this frame and get no frame callback;
     // with nothing else drawing (kiosk mode), the app then waits forever.
     state.space.refresh();
+    crate::switcher::prepare(state, output);
     let scale = output.current_scale().integer_scale();
     let focused = state.seat.get_keyboard().and_then(|k| k.current_focus());
     let windows: Vec<Window> = state.space.elements().cloned().collect();
@@ -469,6 +470,8 @@ pub struct Scene<'a> {
     /// Where a dragged window would snap (global) and the window, drawn
     /// there under it.
     pub snap: Option<(Rectangle<i32, Logical>, Window)>,
+    /// Alt+Tab's panel, while it shows.
+    pub switcher: Option<&'a crate::switcher::Switcher>,
 }
 
 /// Maps a window's clip rectangle the way its motion maps it: scaled about
@@ -699,11 +702,15 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
 
     // Panels on top (overlay, then top unless a full-screen window covers them)
     // are added last, once what is below them is known, so glass panels can blur it.
+    // Alt+Tab's panel, over everything but the pointer.
+    if let Some(s) = scene.switcher.filter(|s| s.shown && s.output.as_ref().is_none_or(|o| o == output)) {
+        elements.extend(switcher_elements(renderer, &shaders, scene.theme, s, output_geo.size, scale));
+    }
     let upper = std::mem::take(&mut elements);
 
     // Windows, top first. A full-screen window on top hides the panels.
     let windows: Vec<&Window> = scene.space.elements_for_output(output).collect();
-    let fullscreen_on_top = windows.last().map(|w| shell::is_fullscreen(w)).unwrap_or(false);
+    let fullscreen_on_top = windows.last().map(|w| shell::covers_screen(scene.space, w)).unwrap_or(false);
     let focused_window = windows.last().cloned();
     // Closed windows fading out, then windows shrinking into the dock, on top.
     for c in scene.closing {
@@ -923,6 +930,90 @@ fn snap_panel(shaders: &Option<Shaders>, theme: &Theme, zone: Rectangle<i32, Log
         }
     });
     Some(OutputElement::Shader(element))
+}
+
+/// A rounded rectangle filled with one colour (straight alpha), on an
+/// output (`area` in its logical coordinates).
+fn rounded_fill(shaders: &Option<Shaders>, area: Rectangle<i32, Logical>, corner: f32, color: [f32; 4]) -> Option<OutputElement> {
+    let s = shaders.as_ref()?;
+    let c = premul(color);
+    let uniforms = vec![
+        Uniform::new("shadow_rect", (0.0f32, 0.0f32, area.size.w as f32, area.size.h as f32)),
+        Uniform::new("window_rect", (-100000.0f32, -100000.0f32, 1.0f32, 1.0f32)),
+        Uniform::new("corner", corner),
+        Uniform::new("blur", 1.0f32),
+        Uniform::new("shadow_color", (c[0], c[1], c[2], c[3])),
+    ];
+    Some(OutputElement::Shader(PixelShaderElement::new(s.shadow.clone(), area, None, 1.0, uniforms, Kind::Unspecified)))
+}
+
+/// Alt+Tab's panel, front first: each card's title and picture over its
+/// highlight (the picked one), then the panel and its shadow.
+fn switcher_elements(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<Shaders>,
+    theme: &Theme,
+    s: &crate::switcher::Switcher,
+    output_size: Size<i32, Logical>,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    use crate::switcher::{CARD_PAD, THUMB, TITLE_ROW};
+    let mut out = Vec::new();
+    let (panel, cards) = s.layout(output_size);
+    let palette = theme.mode.palette();
+    for (i, (card, rect)) in s.cards.iter().zip(&cards).enumerate() {
+        if let Some((_, buffer)) = &card.title {
+            let loc = Point::<i32, Logical>::from((rect.loc.x + CARD_PAD, rect.loc.y + CARD_PAD)).to_f64().to_physical(scale);
+            if let Ok(e) = MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, None, None, Some(Size::from((THUMB.0, TITLE_ROW))), Kind::Unspecified) {
+                out.push(OutputElement::Memory(e));
+            }
+        }
+        if let Some((texture, size, id)) = &card.picture {
+            // Fitted in the picture area, centred, at its logical size.
+            let logical = Size::<f64, Logical>::from((size.w as f64 / scale.x, size.h as f64 / scale.y));
+            let x = rect.loc.x as f64 + CARD_PAD as f64 + (THUMB.0 as f64 - logical.w) / 2.0;
+            let y = rect.loc.y as f64 + CARD_PAD as f64 + TITLE_ROW as f64 + (THUMB.1 as f64 - logical.h) / 2.0;
+            let loc = Point::<f64, Logical>::from((x, y)).to_physical(scale);
+            out.push(OutputElement::Texture(TextureRenderElement::from_static_texture(
+                id.clone(),
+                renderer.context_id(),
+                loc,
+                texture.clone(),
+                1,
+                Transform::Normal,
+                None,
+                None,
+                Some(Size::from((logical.w.round() as i32, logical.h.round() as i32))),
+                None,
+                Kind::Unspecified,
+            )));
+        }
+        let fill = if i == s.index {
+            let a = palette.accent.fill;
+            Some([a.r, a.g, a.b, 0.45])
+        } else {
+            None
+        };
+        if let Some(c) = fill {
+            out.extend(rounded_fill(shaders, *rect, theme.corner_radius, c));
+        }
+    }
+    let surface = palette.surface[1];
+    out.extend(rounded_fill(shaders, panel, theme.corner_radius + 6.0, [surface.r, surface.g, surface.b, 0.88]));
+    // A soft shadow round the panel.
+    let shadow = Rectangle::new(panel.loc - Point::from((24, 16)), panel.size + Size::from((48, 48)));
+    if let Some(s) = shaders.as_ref() {
+        let c = premul(theme.shadow);
+        let uniforms = vec![
+            Uniform::new("shadow_rect", (24.0f32, 24.0f32, panel.size.w as f32, panel.size.h as f32)),
+            Uniform::new("window_rect", (24.0f32, 16.0f32, panel.size.w as f32, panel.size.h as f32)),
+            Uniform::new("corner", theme.corner_radius + 6.0),
+            Uniform::new("blur", 24.0f32),
+            Uniform::new("shadow_color", (c[0], c[1], c[2], c[3])),
+        ];
+        out.push(OutputElement::Shader(PixelShaderElement::new(s.shadow.clone(), shadow, None, 1.0, uniforms, Kind::Unspecified)));
+    }
+    out
 }
 
 /// The clear colour behind everything: Kindling's base surface.

@@ -85,10 +85,13 @@ pub enum Message {
     ChoosePicture,
     Picked(Result<Option<PathBuf>, String>),
     UsePicture,
+    /// Keep the dock hidden until the pointer reaches the bottom.
+    DockAutohide(bool),
 }
 
 pub struct Page {
     settings: config::Appearance,
+    dock_autohide: bool,
     wallpapers: Vec<Wallpaper>,
     /// The last picture of your own, offered again after picking another background.
     own_picture: Option<PathBuf>,
@@ -99,12 +102,13 @@ impl Page {
     pub fn load() -> Page {
         let (settings, problem) = config::load_from(&config::path());
         let own_picture = settings.appearance.wallpaper.as_deref().filter(|w| w.contains('/')).map(PathBuf::from).or_else(latest_own_picture);
-        Page { settings: settings.appearance, wallpapers: installed(), own_picture, problem: problem.map(|p| format!("The settings file couldn't be read: {p}")) }
+        Page { dock_autohide: settings.dock.autohide, settings: settings.appearance, wallpapers: installed(), own_picture, problem: problem.map(|p| format!("The settings file couldn't be read: {p}")) }
     }
 
     /// The look changed elsewhere (another Settings window, the file).
     pub fn reload(&mut self) {
         if let (settings, None) = config::load_from(&config::path()) {
+            self.dock_autohide = settings.dock.autohide;
             self.settings = settings.appearance;
         }
     }
@@ -121,7 +125,13 @@ impl Page {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::DockAutohide(on) = message {
+            self.dock_autohide = on;
+            self.problem = save_dock_autohide(on).err();
+            return Task::none();
+        }
         match message {
+            Message::DockAutohide(_) => {}
             Message::Mode(mode) => self.settings.mode = Some(mode.name().into()),
             Message::Accent(accent) => self.settings.accent = Some(accent.name().into()),
             Message::Wallpaper(id) => self.settings.wallpaper = Some(id),
@@ -182,6 +192,15 @@ impl Page {
             ui::card(look, column![ui::heading("Style"), modes].spacing(space::MD)),
             ui::card(look, column![ui::heading("Accent colour"), accent].spacing(space::MD)),
             ui::card(look, column![ui::heading("Background"), grid, choose].spacing(space::MD)),
+            ui::card(
+                look,
+                column![
+                    ui::heading("Dock"),
+                    ui::setting(look, "Hide the dock automatically", kindling::components::toggle(look, self.dock_autohide, Message::DockAutohide)),
+                    ui::note(look, "It slides up when the pointer reaches the bottom of the screen. Behind a maximised window or a game it always hides."),
+                ]
+                .spacing(space::MD)
+            ),
         ]
         .spacing(space::LG);
         if let Some(problem) = &self.problem {
@@ -370,6 +389,16 @@ fn keep_copy(original: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Write the appearance, keeping everything else in the file.
+fn save_dock_autohide(on: bool) -> Result<(), String> {
+    let path = config::path();
+    let (mut settings, problem) = config::load_from(&path);
+    if let Some(problem) = problem {
+        return Err(format!("Not saved, because the settings file couldn't be read: {problem}"));
+    }
+    settings.dock.autohide = on;
+    config::save_to(&path, &settings).map_err(|e| format!("Not saved: {e}"))
+}
+
 fn save(appearance: &config::Appearance) -> Result<(), String> {
     let path = config::path();
     let (mut settings, problem) = config::load_from(&path);
@@ -400,7 +429,7 @@ mod tests {
 
     #[test]
     fn unset_background_is_the_session_default() {
-        let page = Page { settings: config::Appearance::default(), wallpapers: Vec::new(), own_picture: None, problem: None };
+        let page = Page { dock_autohide: false, settings: config::Appearance::default(), wallpapers: Vec::new(), own_picture: None, problem: None };
         assert!(matches!(page.background(), Background_::Installed(_)));
         let mut page = page;
         page.settings.wallpaper = Some("/home/me/hills.jpg".into());
