@@ -1,0 +1,113 @@
+diff -ru a/src/server/mod.rs b/src/server/mod.rs
+--- a/src/server/mod.rs	2026-12-30 19:17:37.101509123 -0600
++++ b/src/server/mod.rs	2026-12-30 19:46:40.194764792 -0600
+@@ -156,13 +156,27 @@
+         connection: &mut C,
+     ) {
+         log::trace!(target: "output_offset", "offset: {offset:?}");
+-        if offset == self.output_offset {
+-            return;
+-        }
+-
++        // Brasa: a toplevel sits at its output's corner in X (as satellite's
++        // own configures place it), whatever the client set while it was
++        // unmapped. Upstream only moved it by the change in offset, so a game
++        // (Wine/Proton) that placed its window at 0,0 before mapping stayed
++        // there on another output's ground: Wine then thought it was on that
++        // output, drew at that output's size and scaled the pointer for it.
++        let toplevel = !self.attrs.role.is_popup();
+         let dims = &mut self.attrs.dims;
+-        dims.x += (offset.x - self.output_offset.x) as i16;
+-        dims.y += (offset.y - self.output_offset.y) as i16;
++        if toplevel {
++            if offset == self.output_offset && dims.x as i32 == offset.x && dims.y as i32 == offset.y {
++                return;
++            }
++            dims.x = offset.x as i16;
++            dims.y = offset.y as i16;
++        } else {
++            if offset == self.output_offset {
++                return;
++            }
++            dims.x += (offset.x - self.output_offset.x) as i16;
++            dims.y += (offset.y - self.output_offset.y) as i16;
++        }
+         self.output_offset = offset;
+ 
+         if connection.set_window_dims(
+@@ -652,10 +666,23 @@
+             event.handle(target, self);
+         }
+ 
+-        let query = self.world.query_mut::<(&x::Window, &PendingSurfaceState)>();
++        let query = self
++            .world
++            .query_mut::<(&x::Window, &PendingSurfaceState, Option<&WindowData>)>();
+         let iter = query
+             .into_iter()
+-            .map(|(e, (win, dims))| (e, (*win, *dims)))
++            .map(|(e, (win, dims, data))| {
++                let mut dims = *dims;
++                // Brasa: a toplevel's place is its output's corner, which may
++                // have been learned (update_output_offset) after this configure
++                // was worked out with the old offset; sending the stale place
++                // moved a game back to 0,0, onto the other screen in X.
++                if let Some(data) = data.filter(|d| !d.attrs.role.is_popup()) {
++                    dims.x = data.attrs.dims.x as i32;
++                    dims.y = data.attrs.dims.y as i32;
++                }
++                (e, (*win, dims))
++            })
+             .collect::<Vec<_>>();
+         for (entity, (win, dims)) in iter.into_iter() {
+             self.connection.set_window_dims(win, dims);
+diff -ru a/src/xstate/mod.rs b/src/xstate/mod.rs
+--- a/src/xstate/mod.rs	2026-12-30 19:17:37.101899858 -0600
++++ b/src/xstate/mod.rs	2026-12-30 19:17:46.177318739 -0600
+@@ -1350,6 +1350,18 @@
+             "new outputs: {:?} | primary: {:?}",
+             self.outputs, self.primary_output
+         );
++
++        // Brasa: the main display is the primary monitor from the start.
++        if let Some(output) = brasa_main_display().and_then(|n| self.outputs.get(&n).copied()) {
++            if output != self.primary_output
++                && self
++                    .connection
++                    .send_and_check_request(&xcb::randr::SetOutputPrimary { window: root, output })
++                    .is_ok()
++            {
++                self.primary_output = output;
++            }
++        }
+     }
+ 
+     fn root_window(&self) -> x::Window {
+@@ -1357,6 +1369,15 @@
+     }
+ }
+ 
++/// Brasa's main display (the bar and dock's), by connector name, as the
++/// compositor writes it to $XDG_RUNTIME_DIR/brasa/main-display.
++fn brasa_main_display() -> Option<String> {
++    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
++    let name = std::fs::read_to_string(std::path::Path::new(&dir).join("brasa/main-display")).ok()?;
++    let name = name.trim();
++    (!name.is_empty()).then(|| name.to_string())
++}
++
+ impl XConnection for RealConnection {
+     type X11Selection = Selection;
+     fn set_window_dims(
+@@ -1405,6 +1426,11 @@
+     }
+ 
+     fn focus_window(&mut self, window: x::Window, output_name: Option<String>) {
++        // Brasa: the primary monitor is always Brasa's main display, never
++        // the focused window's screen, so games (Wine/Proton put full-screen
++        // windows on the primary monitor) open there, where the compositor
++        // shows them, and the pointer lines up.
++        let output_name = brasa_main_display().or(output_name);
+         trace!("{window:?} {output_name:?}");
+         if let Err(e) = self.connection.send_and_check_request(&x::SetInputFocus {
+             focus: window,

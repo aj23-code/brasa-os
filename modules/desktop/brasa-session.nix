@@ -155,6 +155,7 @@ in
       brasaPkgs.brasa-wallpapers
       session
       brasaPkgs.xwayland-satellite # X11 apps (Steam, older programs); patched, pkgs/xwayland-satellite.nix
+      pkgs.xrandr # the compositor makes the main display X11's primary monitor when it changes
       pkgs.grim # screenshots from the command line (wlr-screencopy)
       screenshot # Print and Shift+Print
       # Clipboard history (Super+V): cliphist keeps what is copied, fed by

@@ -63,6 +63,8 @@ Absolute pointer devices (a tablet, the VM's pointer, the nested window) map ont
 
 **Snapping windows:** drag a window by its title bar against the left or right edge of a screen to fill that half (a rounded accent panel shows where it will go), or against the top to maximise it. Drag it away again to get its earlier size back. Where two screens meet, let go within about 12 px of the edge to snap to that side; keep going to move the window across.
 
+**Where windows open:** on the main display. A window without a frame exactly the size of a screen (a game's borderless "windowed full screen") goes to that screen's corner, over the bar and dock, like true full screen.
+
 **Window list and minimise:** the compositor offers wlr-foreign-toplevel-management, so docks see every window (title, app id, state) and can focus, minimise, restore or close them. Windows minimise from the title bar's minimise button, Super+M, or the app; the test dock shows running apps (pinned or not) with a dot and brings their windows back when clicked. `wlrctl toplevel list` (installed in the test VM) shows the same list.
 
 **Screenshots:** Print dims the screens and you drag over the area you want (Escape cancels); Shift+Print takes every screen. The picture is saved in Pictures/Screenshots, copied to the clipboard and announced in a notification (`brasa-screenshot`, in `modules/desktop/brasa-session.nix`).

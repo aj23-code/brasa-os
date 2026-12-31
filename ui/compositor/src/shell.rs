@@ -87,7 +87,9 @@ pub fn covers_screen(space: &smithay::desktop::Space<Window>, window: &Window) -
     if is_fullscreen(window) {
         return true;
     }
-    if WindowData::with(window, |d| d.ssd || d.minimized) {
+    // Maximised on a screen without the bar (nothing to leave room for), a
+    // window also covers it, but is no game: it keeps the panels in front.
+    if WindowData::with(window, |d| d.ssd || d.minimized || d.maximized || d.tiled) {
         return false;
     }
     let Some(geo) = space.element_geometry(window) else { return false };
@@ -147,7 +149,7 @@ pub fn new_toplevel(state: &mut Brasa, surface: ToplevelSurface) {
             });
             WindowData::with(&window, |d| d.fullscreen = true);
         }
-    } else if let Some(output) = state.active_output().or_else(|| state.space.outputs().next().cloned()) {
+    } else if let Some(output) = new_window_output(state) {
         // The largest size it should open at: the free area below a title bar.
         // Apps that remember a bigger size (Firefox) keep to it.
         let area = usable_area(state, &output);
@@ -331,14 +333,24 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
 
 /// Open a window: centred in the free area of the screen under the pointer,
 /// stepping down and right if another window already sits there.
+/// Where new windows open: the main display (the bar and dock's), as on
+/// Windows; else the screen the pointer is on.
+fn new_window_output(state: &Brasa) -> Option<Output> {
+    main_output(state).or_else(|| state.active_output()).or_else(|| state.space.outputs().next().cloned())
+}
+
 fn place_window(state: &mut Brasa, window: &Window) {
-    let Some(output) = state.active_output().or_else(|| state.space.outputs().next().cloned()) else {
+    let Some(output) = new_window_output(state) else {
         state.space.map_element(window.clone(), (0, 0), true);
         return;
     };
     if is_fullscreen(window) {
         let geo = state.space.output_geometry(&output).unwrap_or_default();
         state.space.map_element(window.clone(), geo.loc, true);
+        return;
+    }
+    // Borderless and the size of a screen: a game's "full screen".
+    if place_if_screen_sized(state, window) {
         return;
     }
     let area = usable_area(state, &output);
@@ -389,7 +401,36 @@ fn placement(state: &Brasa, window: &Window, area: Rectangle<i32, Logical>, size
 
 /// A window the compositor placed changed size before anyone moved it (an app
 /// that picks its own size after the first frame): centre it again.
+/// A window without a title bar exactly the size of a screen: a game's
+/// "full screen" that is really a borderless window (Milo, many Unreal and
+/// Proton games). Like Windows, Brasa puts it at that screen's corner, over
+/// the bar and dock (`covers_screen`), instead of below the bar. Only for
+/// the screen it is on, or, opening, the main display: matching any screen
+/// of its size sent a game's first 1920x1080 window to the other screen,
+/// and the game then stayed there. True if it did.
+fn place_if_screen_sized(state: &mut Brasa, window: &Window) -> bool {
+    if WindowData::with(window, |d| d.ssd || d.maximized || d.fullscreen || d.tiled) {
+        return false;
+    }
+    let size = window.geometry().size;
+    let mut screens: Vec<Output> = state.space.outputs_for_element(window);
+    if screens.is_empty() {
+        screens.extend(new_window_output(state));
+    }
+    let Some(geo) = screens.iter().filter_map(|o| state.space.output_geometry(o)).find(|g| g.size == size) else { return false };
+    if state.space.element_location(window) != Some(geo.loc) {
+        state.space.map_element(window.clone(), geo.loc, false);
+        state.queue_redraw_all();
+    }
+    WindowData::with(window, |d| d.auto_placed = None);
+    true
+}
+
 fn replace_if_resized(state: &mut Brasa, window: &Window) {
+    // Grown to a whole screen, borderless: a game going "full screen".
+    if place_if_screen_sized(state, window) {
+        return;
+    }
     let placed = WindowData::with(window, |d| d.auto_placed);
     let Some(placed) = placed else { return };
     if is_maximized(window) || is_fullscreen(window) {
@@ -1047,6 +1088,12 @@ pub fn keep_panels_on_main(state: &mut Brasa) {
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("brasa")) {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("main-display"), &name);
+        }
+        // Changed while running: X11's primary monitor follows at once, so
+        // games (Wine/Proton) open there. (xwayland-satellite, patched, also
+        // reads the file: at its start and whenever an X11 window is focused.)
+        if state.main_display.is_some() && std::env::var_os("DISPLAY").is_some() {
+            crate::spawn(&["xrandr".into(), "--output".into(), name.clone(), "--primary".into()], &state.socket_name);
         }
         state.main_display = Some(name);
     }

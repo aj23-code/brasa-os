@@ -434,6 +434,7 @@ impl Brasa {
                             None => true,
                         };
                         if inside {
+                            tracing::debug!(?pos, "pointer constraint on again");
                             c.activate();
                         }
                     }

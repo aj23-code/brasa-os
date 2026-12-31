@@ -810,21 +810,30 @@ impl smithay::wayland::tablet_manager::TabletSeatHandler for Brasa {
 
 impl PointerConstraintsHandler for Brasa {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
-            with_pointer_constraint(surface, pointer, |constraint| {
-                if let Some(c) = constraint {
+        let focused = pointer.current_focus().as_ref() == Some(surface);
+        with_pointer_constraint(surface, pointer, |constraint| {
+            if let Some(c) = constraint {
+                // Logged to follow games' pointer handling (Milo's offset pointer).
+                let kind = match &*c {
+                    smithay::wayland::pointer_constraints::PointerConstraint::Locked(_) => "lock",
+                    smithay::wayland::pointer_constraints::PointerConstraint::Confined(_) => "confine",
+                };
+                tracing::debug!(kind, focused, pointer = ?pointer.current_location(), "pointer constraint asked for");
+                if focused {
                     c.activate();
                 }
-            });
-        }
+            }
+        });
     }
 
     fn cursor_position_hint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>, location: Point<f64, Logical>) {
-        if with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active())) {
-            let origin = self
-                .window_for_surface(surface)
-                .and_then(|w| self.space.element_location(&w).map(|l| l - w.geometry().loc))
-                .unwrap_or_default();
+        let active = with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active()));
+        let origin = self
+            .window_for_surface(surface)
+            .and_then(|w| self.space.element_location(&w).map(|l| l - w.geometry().loc))
+            .unwrap_or_default();
+        tracing::debug!(active, ?location, ?origin, pointer = ?pointer.current_location(), "pointer position hint");
+        if active {
             pointer.set_location(origin.to_f64() + location);
         }
     }
