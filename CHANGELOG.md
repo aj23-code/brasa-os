@@ -5,6 +5,8 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Early-status note brought up to date:** the README and each release's notes no longer say Brasa has only run in a virtual machine; it runs day to day on a real desktop PC (Blaze). The installer is still only tried in the VM.
+
 - **HANDOFF.md:** a note for picking the work up on the Blaze PC (the dynamic link error first, then the Steam list); to be deleted once done.
 
 - **Windows-style shortcuts, games over the dock, and a dock that can always hide** (asked for by the user on Blaze; all editions share the desktop, so Forge too):

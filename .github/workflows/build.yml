@@ -179,7 +179,7 @@ jobs:
             echo
             echo "$changes"
             echo
-            echo "Brasa is early: it has only run in a virtual machine so far. See the README before installing."
+            echo "Brasa is in early development: it runs day to day on a real desktop PC (Blaze) and in a virtual machine, but expect rough edges. See the README before installing."
             echo
             echo "**New install:** download brasa-installer.iso and write it to a USB stick."
             echo "**Installed PCs:** Settings > Updates."
