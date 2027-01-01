@@ -7,7 +7,16 @@
 //! first app shown. An app opens with a click, and the menu closes; Escape or
 //! a click outside the grid closes it too. Right-click an app to add it to
 //! the dock or take it off (the settings file's `[dock] pinned`, which the
-//! dock watches). It runs as its own short-lived process: opening it again
+//! dock watches).
+//!
+//! The session keeps it running in the background (`kindling-panel-test
+//! apps-daemon`, one of the panel services), with the app list loaded and the
+//! GPU set up, so it opens at once: `kindling-panel-test apps` (the Super key,
+//! the dock's button) only asks it, over a socket, to open or close. Each open
+//! is a new full-screen surface, on the screen in use. A tiny invisible
+//! surface stays up in between, or the toolkit would tear down its GPU setup
+//! whenever the menu closed. If the background menu isn't running, `apps`
+//! runs the menu itself as a short-lived process, as before: opening it again
 //! while it is open closes it.
 //!
 //! Motion: the glass fades in and the icons ripple in, each rising a little
@@ -16,8 +25,8 @@
 
 use iced::widget::{button, column, container, mouse_area, pin, responsive, row, scrollable, stack, text, Space};
 use iced::{border, Alignment, Background, Color, Element, Length, Task, Theme};
-use iced_layershell::application;
-use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
+use iced_layershell::daemon;
+use iced_layershell::reexport::{Anchor, IcedId, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use kindling::metrics::text as type_scale;
@@ -50,6 +59,12 @@ struct Menu {
     opened: Entrance,
     /// Fading out, then this app to open (if one was chosen).
     closing: Option<(Entrance, Option<usize>)>,
+    /// The menu's surface while it is open.
+    window: Option<IcedId>,
+    /// The invisible surface that keeps the GPU set up between opens.
+    keeper: Option<IcedId>,
+    /// Kept running by the session; otherwise it quits once closed.
+    kept: bool,
 }
 
 /// The icons' ripple: each starts this long after the one before it (by its
@@ -62,9 +77,13 @@ fn ripple_delay(row: usize, column: usize) -> Duration {
     (RIPPLE_STEP * (row + column) as u32).min(RIPPLE_MAX)
 }
 
-#[to_layer_message]
+#[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 enum Message {
+    /// Open the menu, or close it if it is open (from `apps`, over the socket).
+    Toggle,
+    /// A surface was closed (by the compositor, or once the menu faded out).
+    Closed(IcedId),
     Query(String),
     Open(usize),
     OpenFirst,
@@ -117,32 +136,136 @@ fn open_menu() -> Option<String> {
 }
 
 pub fn run(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershell::Error> {
-    // Open already: this press closes it.
+    // The session's menu, kept running: ask it to open or close.
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path()) {
+        use std::io::Write;
+        let _ = stream.write_all(b"toggle\n");
+        return Ok(());
+    }
+    // Run it here instead. Open already: this press closes it.
     if let Some(pid) = open_menu() {
         let _ = std::process::Command::new("kill").arg(&pid).status();
         return Ok(());
     }
     let _ = std::fs::write(pid_file(), std::process::id().to_string());
+    serve(settings, size_mode, false)
+}
 
+/// The menu kept running by the session (`kindling-panel-test apps-daemon`).
+pub fn run_daemon(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershell::Error> {
+    serve(settings, size_mode, true)
+}
+
+/// Where the session's menu listens for `apps`.
+fn socket_path() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("brasa/app-menu.sock")
+}
+
+/// Each connection to the socket: open or close the menu.
+fn toggles() -> impl futures::Stream<Item = Message> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let path = socket_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Left behind by one that stopped: nobody is listening on it.
+    let _ = std::fs::remove_file(&path);
+    match std::os::unix::net::UnixListener::bind(&path) {
+        Ok(listener) => {
+            std::thread::spawn(move || {
+                for connection in listener.incoming() {
+                    if connection.is_ok() && tx.unbounded_send(Message::Toggle).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Err(e) => eprintln!("kindling: app menu could not listen on {}: {e}", path.display()),
+    }
+    rx
+}
+
+/// The menu's surface: the whole screen in use, over everything, with the keyboard.
+fn menu_surface() -> NewLayerShellSettings {
+    NewLayerShellSettings {
+        size: Some((0, 0)),
+        layer: Layer::Overlay,
+        anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+        exclusive_zone: Some(-1),
+        margin: None,
+        keyboard_interactivity: KeyboardInteractivity::Exclusive,
+        output_option: OutputOption::None,
+        events_transparent: false,
+        namespace: Some("kindling-apps".to_string()),
+    }
+}
+
+/// One transparent pixel under everything, taking no input. Its name doesn't
+/// start with "kindling", so the compositor gives it no glass.
+fn keeper_surface() -> NewLayerShellSettings {
+    NewLayerShellSettings {
+        size: Some((1, 1)),
+        layer: Layer::Background,
+        anchor: Anchor::Top | Anchor::Left,
+        exclusive_zone: None,
+        margin: None,
+        keyboard_interactivity: KeyboardInteractivity::None,
+        output_option: OutputOption::None,
+        events_transparent: true,
+        namespace: Some("brasa-apps-keeper".to_string()),
+    }
+}
+
+/// Fresh state for an open, and the task that opens the surface.
+fn open_window(menu: &mut Menu) -> Task<Message> {
+    if let Some(look) = menu.look.changed() {
+        menu.mode = look.mode;
+    }
+    menu.query.clear();
+    menu.context = None;
+    menu.closing = None;
+    menu.focus_tries = 5;
+    menu.pinned = apps::pinned_ids();
+    menu.opened = Entrance::start(duration::BASE, Curve::Spring(Spring::SNAPPY));
+    let (id, task) = Message::layershell_open(menu_surface());
+    menu.window = Some(id);
+    task
+}
+
+fn serve(settings: Settings, size_mode: SizeMode, kept: bool) -> Result<(), iced_layershell::Error> {
     let scale = size_mode.scale();
     let settings = Settings {
-        layer_settings: LayerShellSettings {
-            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
-            layer: Layer::Overlay,
-            size: Some((0, 0)),
-            exclusive_zone: -1,
-            keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            start_mode: StartMode::Active,
-            ..LayerShellSettings::default()
-        },
+        layer_settings: LayerShellSettings { start_mode: StartMode::Background, ..LayerShellSettings::default() },
         ..settings
     };
 
-    application(
+    daemon(
         move || {
             let look = kindling::appearance::Follow::new();
-            let menu = Menu { mode: look.current().mode, look, size_mode, apps: apps::all_apps(), query: String::new(), focus_tries: 5, pinned: apps::pinned_ids(), context: None, pointer: iced::Point::ORIGIN, opened: Entrance::start(duration::BASE, Curve::Spring(Spring::SNAPPY)), closing: None };
-            (menu, focus_search())
+            let mut menu = Menu {
+                mode: look.current().mode,
+                look,
+                size_mode,
+                apps: apps::all_apps(),
+                query: String::new(),
+                focus_tries: 0,
+                pinned: apps::pinned_ids(),
+                context: None,
+                pointer: iced::Point::ORIGIN,
+                opened: Entrance::start(duration::BASE, Curve::Spring(Spring::SNAPPY)),
+                closing: None,
+                window: None,
+                keeper: None,
+                kept,
+            };
+            let task = if kept {
+                let (id, task) = Message::layershell_open(keeper_surface());
+                menu.keeper = Some(id);
+                task
+            } else {
+                open_window(&mut menu)
+            };
+            (menu, task)
         },
         || "kindling-apps".to_string(),
         update,
@@ -152,20 +275,29 @@ pub fn run(settings: Settings, size_mode: SizeMode) -> Result<(), iced_layershel
         background_color: Color::TRANSPARENT,
         text_color: menu.mode.palette().text.primary,
     })
-    .scale_factor(move |_| scale)
+    .scale_factor(move |_, _| scale)
     .subscription(|menu: &Menu| {
         use iced::keyboard::{key::Named, Event, Key};
         let escape = iced::event::listen_raw(|event, _status, _window| match event {
             iced::Event::Keyboard(Event::KeyPressed { key: Key::Named(Named::Escape), .. }) => Some(Message::Outside),
             _ => None,
         });
-        let look = iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Look);
-        let mut subs = vec![escape, look];
+        let closed = iced::event::listen_with(|event, _status, window| match event {
+            iced::Event::Window(iced::window::Event::Closed) => Some(Message::Closed(window)),
+            _ => None,
+        });
+        let mut subs = vec![escape, closed];
+        if menu.kept {
+            subs.push(iced::Subscription::run(toggles));
+        }
+        if menu.window.is_some() {
+            subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Look));
+        }
         // Frames while the ripple or the fade-out runs.
-        if menu.opened.running(RIPPLE_MAX) || menu.closing.is_some() {
+        if menu.window.is_some() && (menu.opened.running(RIPPLE_MAX) || menu.closing.is_some()) {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
         }
-        if menu.focus_tries > 0 {
+        if menu.window.is_some() && menu.focus_tries > 0 {
             subs.push(iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Focus));
         }
         iced::Subscription::batch(subs)
@@ -226,7 +358,35 @@ fn update(menu: &mut Menu, message: Message) -> Task<Message> {
         Message::Close => leave(menu, None),
         Message::Frame => {
             if menu.closing.is_some_and(|(e, _)| !e.running(Duration::ZERO)) {
-                close();
+                if !menu.kept {
+                    close();
+                }
+                // Faded out: take the surface away, and read the apps again
+                // for next time (installed or removed meanwhile).
+                menu.closing = None;
+                menu.apps = apps::all_apps();
+                if let Some(id) = menu.window.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+        }
+        Message::Toggle => {
+            if menu.window.is_none() {
+                return open_window(menu);
+            }
+            leave(menu, None);
+        }
+        Message::Closed(id) => {
+            if menu.keeper == Some(id) {
+                // Its screen went away: start again (the session restarts it).
+                std::process::exit(0);
+            }
+            if menu.window == Some(id) {
+                menu.window = None;
+                menu.closing = None;
+                if !menu.kept {
+                    close();
+                }
             }
         }
         Message::Look => {
@@ -291,7 +451,10 @@ fn tile<'a>(mode: Mode, index: usize, app: &'a Listed, shown: f32) -> Element<'a
     mouse_area(tile).on_right_press(Message::Context(index)).into()
 }
 
-fn view(menu: &Menu) -> Element<'_, Message> {
+fn view(menu: &Menu, window: IcedId) -> Element<'_, Message> {
+    if menu.keeper == Some(window) {
+        return Space::new().into();
+    }
     let mode = menu.mode;
     let look = Look::new(mode, menu.size_mode);
     let shown = menu.shown();

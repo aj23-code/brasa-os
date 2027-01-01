@@ -335,6 +335,10 @@ fn main() -> Result<(), iced_layershell::Error> {
     if std::env::args().nth(1).as_deref() == Some("apps") {
         return app_menu::run(base_settings(), size_mode);
     }
+    // The same menu kept running by the session, so it opens at once.
+    if std::env::args().nth(1).as_deref() == Some("apps-daemon") {
+        return app_menu::run_daemon(base_settings(), size_mode);
+    }
     // For checking window pictures: `preview-dump <app id part> <file.ppm>`
     // saves the dock's picture of the first such window and quits.
     if std::env::args().nth(1).as_deref() == Some("preview-dump") {
@@ -355,7 +359,7 @@ fn main() -> Result<(), iced_layershell::Error> {
         Some("dock") => Part::Dock,
         Some("notifications") => Part::Notifications,
         _ => {
-            eprintln!("usage: kindling-panel-test bar | dock | pill | notifications | apps");
+            eprintln!("usage: kindling-panel-test bar | dock | pill | notifications | apps | apps-daemon");
             std::process::exit(2);
         }
     };

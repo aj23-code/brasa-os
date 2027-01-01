@@ -117,8 +117,9 @@ in
     compositor.panels = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       # The shell's menu bar, dock and notification popups (still built as
-      # the "panel-test" program from its first days).
-      default = [ "kindling-panel-test bar" "kindling-panel-test dock" "kindling-panel-test notifications" ];
+      # the "panel-test" program from its first days), and the app menu kept
+      # running in the background so it opens at once.
+      default = [ "kindling-panel-test bar" "kindling-panel-test dock" "kindling-panel-test notifications" "kindling-panel-test apps-daemon" ];
       example = [ "kindling-panel-test bar" ];
       description = ''
         Shell panels (bar, dock, notification popups), each run as a systemd
