@@ -280,3 +280,80 @@ pub fn resize_commit(state: &mut Brasa, surface: &WlSurface) {
         state.space.map_element(window, loc, false);
     }
 }
+
+/// A held click on a panel (the dock, the bar). Smithay's own click grab keeps
+/// sending the pointer relative to where the surface was when the button went
+/// down; a panel that grows or shrinks meanwhile (the dock opening its window
+/// previews, taller, under a held icon) then got positions off by the change,
+/// so the icon froze and the release was missed. This one looks up where the
+/// panel is now on every move. Otherwise the same as smithay's `ClickGrab`.
+pub struct PanelClickGrab {
+    pub start_data: PointerGrabStartData<Brasa>,
+}
+
+impl PointerGrab<Brasa> for PanelClickGrab {
+    fn motion(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
+        let focus = self.start_data.focus.clone().map(|(surface, at)| {
+            let now = data.layer_origin(&surface).unwrap_or(at);
+            (surface, now)
+        });
+        handle.motion(data, focus, event);
+    }
+
+    fn relative_motion(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, focus: Option<(WlSurface, Point<f64, Logical>)>, event: &RelativeMotionEvent) {
+        handle.relative_motion(data, focus, event);
+    }
+
+    fn button(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &ButtonEvent) {
+        handle.button(data, event);
+        if handle.current_pressed().is_empty() {
+            handle.unset_grab(self, data, event.serial, event.time, false);
+        }
+    }
+
+    fn axis(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, details: AxisFrame) {
+        handle.axis(data, details);
+    }
+
+    fn frame(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>) {
+        handle.frame(data);
+    }
+
+    fn gesture_swipe_begin(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GestureSwipeBeginEvent) {
+        handle.gesture_swipe_begin(data, event);
+    }
+
+    fn gesture_swipe_update(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GestureSwipeUpdateEvent) {
+        handle.gesture_swipe_update(data, event);
+    }
+
+    fn gesture_swipe_end(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GestureSwipeEndEvent) {
+        handle.gesture_swipe_end(data, event);
+    }
+
+    fn gesture_pinch_begin(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GesturePinchBeginEvent) {
+        handle.gesture_pinch_begin(data, event);
+    }
+
+    fn gesture_pinch_update(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GesturePinchUpdateEvent) {
+        handle.gesture_pinch_update(data, event);
+    }
+
+    fn gesture_pinch_end(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GesturePinchEndEvent) {
+        handle.gesture_pinch_end(data, event);
+    }
+
+    fn gesture_hold_begin(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GestureHoldBeginEvent) {
+        handle.gesture_hold_begin(data, event);
+    }
+
+    fn gesture_hold_end(&mut self, data: &mut Brasa, handle: &mut PointerInnerHandle<'_, Brasa>, event: &GestureHoldEndEvent) {
+        handle.gesture_hold_end(data, event);
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<Brasa> {
+        &self.start_data
+    }
+
+    fn unset(&mut self, _data: &mut Brasa) {}
+}

@@ -214,6 +214,8 @@ enum Message {
     /// Dock items: pressed, the press let go, the pointer over the row.
     Press(usize),
     Release,
+    /// The button let go anywhere on the dock, maybe away from the icons.
+    ReleasedAnywhere,
     Move(iced::Point),
     /// A dock item's right-click menu, and its choice: keep or remove.
     Context(usize),
@@ -731,6 +733,8 @@ fn dock_pointer(event: iced::Event, _: iced::event::Status, _: iced::window::Id)
     match event {
         iced::Event::Mouse(iced::mouse::Event::CursorEntered) => Some(Message::DockPointer(true)),
         iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::DockPointer(false)),
+        // After the icon's own release (if it got one): ends a press it didn't.
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::ReleasedAnywhere),
         _ => None,
     }
 }
@@ -875,7 +879,10 @@ fn request_pictures(panel: &mut Panel) {
 fn strip_tick(panel: &mut Panel) -> Task<Message> {
     if panel.strip.is_none() {
         if let Some((i, since)) = panel.strip_hover {
-            let ready = panel.hovered == Some(i) && since.elapsed() >= strip::HOVER_DELAY && panel.context.is_none() && panel.drag.is_none_or(|d| !d.moved);
+            // Not while an icon is held: opening it makes the dock taller under the
+            // pressed pointer, whose positions then go wrong and whose release
+            // was lost (the icon then followed the pointer as if dragged).
+            let ready = panel.hovered == Some(i) && since.elapsed() >= strip::HOVER_DELAY && panel.context.is_none() && panel.drag.is_none();
             if ready && panel.running.get(i).is_some_and(|n| *n > 0) {
                 return open_strip(panel, i);
             }
@@ -1402,6 +1409,19 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::Move(at) => {
             panel.pointer_x = at.x;
+            // A drag starting: the window previews go (they'd be for the
+            // wrong app as the icons move).
+            let starting = panel.drag.is_some_and(|d| !d.moved && d.index < panel.pinned.len() && (at.x - d.start_x).abs() > DRAG_START);
+            if starting && panel.strip.is_some() {
+                panel.strip = None;
+                panel.strip_hover = None;
+                panel.pictures.clear();
+                if let Some(drag) = &mut panel.drag {
+                    drag.moved = true;
+                }
+                follow_pointer(panel);
+                return refresh_dock(panel, false);
+            }
             if let Some(drag) = &mut panel.drag {
                 // Only kept apps move; others with windows stay after them.
                 let kept = panel.pinned.len();
@@ -1455,6 +1475,19 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
                     panel.strip = None;
                     panel.strip_hover = None;
                     return Task::batch([refresh_dock(panel, false), Task::done(Message::Launch(drag.index))]);
+                }
+            }
+        }
+        Message::ReleasedAnywhere => {
+            // A press the icon's release didn't end: let go away from the
+            // icons. A drag keeps its new order; a press that didn't move is
+            // cancelled, as a button is when let go off it.
+            if panel.drag.is_some_and(|d| d.moved) {
+                return update(panel, Message::Release);
+            }
+            if let Some(drag) = panel.drag.take() {
+                if let Some(o) = panel.dock_offsets.get_mut(drag.index) {
+                    o.target = 0.0;
                 }
             }
         }
@@ -1543,6 +1576,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
         }
         Message::Closed => std::process::exit(0),
         Message::DockPointer(on) => {
+            if !on && panel.drag.is_some_and(|d| !d.moved) {
+                panel.drag = None;
+            }
             panel.dock_pointer = on;
             panel.dock_left = if on { None } else { Some(Instant::now()) };
             aim_dock_hide(panel);
@@ -1551,7 +1587,9 @@ fn update(panel: &mut Panel, message: Message) -> Task<Message> {
             panel.hovered = Some(i);
             fit_dock_motion(panel);
             let has_windows = panel.running.get(i).is_some_and(|n| *n > 0);
-            if !has_windows || panel.context.is_some() {
+            if panel.drag.is_some() {
+                // Held or dragged: no previews until let go.
+            } else if !has_windows || panel.context.is_some() {
                 panel.strip_hover = None;
             } else if panel.strip.as_ref().is_some_and(|s| s.app != i) {
                 // Already showing previews: they follow the pointer at once.

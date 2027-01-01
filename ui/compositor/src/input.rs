@@ -411,7 +411,7 @@ impl Brasa {
         Under::Nothing
     }
 
-    fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+    pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
         let under = self.under(pos);
         let focus = match &under {
@@ -651,7 +651,31 @@ impl Brasa {
         }
 
         pointer.button(self, &ButtonEvent { button, state, serial, time: event.time_msec() });
+        // A press on a panel: swap smithay's click grab for one that follows
+        // the panel if it changes size while held (grabs::PanelClickGrab).
+        if state == ButtonState::Pressed && pointer.with_grab(|_, g| g.is::<smithay::input::pointer::ClickGrab<Brasa>>()) == Some(true) {
+            if let Some(start) = pointer.grab_start_data() {
+                if start.focus.as_ref().is_some_and(|(s, _)| self.layer_origin(s).is_some()) {
+                    pointer.set_grab(self, crate::grabs::PanelClickGrab { start_data: start }, serial, smithay::input::pointer::Focus::Keep);
+                }
+            }
+        }
         pointer.frame(self);
+    }
+
+    /// Where a panel's surface is now, in global coordinates, if `surface` is
+    /// one (the main surface of a layer-shell surface).
+    pub fn layer_origin(&self, surface: &WlSurface) -> Option<Point<f64, Logical>> {
+        self.space.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
+            if layer.wl_surface() != surface {
+                return None;
+            }
+            let geo = map.layer_geometry(layer)?;
+            let out = self.space.output_geometry(output)?;
+            Some((geo.loc + out.loc).to_f64())
+        })
     }
 
     fn toplevel_window_of(&self, surface: &WlSurface) -> Option<Window> {

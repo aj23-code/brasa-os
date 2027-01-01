@@ -340,9 +340,24 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
     if let Some(output) = state.output_for_layer(surface) {
         let first = Brasa::layer_needs_configure(surface);
         let mut map = layer_map_for_output(&output);
+        let was = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).and_then(|l| map.layer_geometry(l));
         map.arrange();
         let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned();
+        let now = layer.as_ref().and_then(|l| map.layer_geometry(l));
         drop(map);
+        // It grew, shrank or moved under the pointer: tell it where the pointer
+        // is now. Until the next real move it had the old position, which in
+        // the new layout could be over something else (the dock opening its
+        // window previews: a card lit up and took the click meant for the icon).
+        if was.is_some() && was != now {
+            let out = state.space.output_geometry(&output).map(|g| g.loc).unwrap_or_default();
+            let pos = state.pointer.current_location();
+            let over = |g: Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>>| g.is_some_and(|g| g.to_f64().contains(pos - out.to_f64()));
+            if over(was) || over(now) {
+                let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
+                state.pointer_motion(pos, time);
+            }
+        }
         if let Some(layer) = layer {
             if first {
                 layer.layer_surface().send_configure();
