@@ -6,6 +6,19 @@
     description = "Primary non-root account.";
   };
 
+  options.brasa.responsiveGpu = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      On desktops (no battery), hold AMD graphics cards at their high power
+      level. With the default, the card clocks up too slowly for the short
+      bursts of desktop drawing, and moving windows misses a refresh on a few
+      percent of frames. Newer cards still power down between frames, so it
+      costs little at idle (about 2 W on an RX 9070 XT); on older cards it
+      can cost more. Laptops are left alone.
+    '';
+  };
+
   config = {
     nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
@@ -43,6 +56,37 @@
       wantedBy = [ "multi-user.target" ];
       # The link itself is replaced, so watch it without following it.
       pathConfig.PathChanged = "/etc/localtime";
+    };
+
+    # Smooth desktop on AMD graphics (brasa.responsiveGpu): see the option.
+    # Again after waking from sleep, which may reset it.
+    systemd.services.brasa-responsive-gpu = lib.mkIf config.brasa.responsiveGpu {
+      description = "Hold AMD graphics cards at their high power level on desktops";
+      wantedBy = [ "multi-user.target" "post-resume.target" ];
+      after = [ "systemd-udev-settle.service" "post-resume.target" ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        # A laptop: leave power management alone. (Batteries of a wireless
+        # mouse or keyboard have scope "Device" and don't count.)
+        for b in /sys/class/power_supply/*; do
+          [ "$(cat "$b/type" 2>/dev/null)" = Battery ] || continue
+          [ "$(cat "$b/scope" 2>/dev/null)" = Device ] && continue
+          echo "has a battery: leaving GPU power management alone"
+          exit 0
+        done
+        for dev in /sys/class/drm/card*/device; do
+          [ "$(basename "$(readlink -f "$dev/driver")")" = amdgpu ] || continue
+          level="$dev/power_dpm_force_performance_level"
+          [ -w "$level" ] || continue
+          # Only cards driving a screen (the one the desktop draws with), not
+          # an unused built-in GPU.
+          card=$(basename "$(dirname "$dev")")
+          grep -qx connected /sys/class/drm/"$card"-*/status 2>/dev/null || continue
+          # Only from the default: a level set by hand or by a tool like LACT stays.
+          [ "$(cat "$level")" = auto ] || continue
+          echo high > "$level" && echo "$dev: high"
+        done
+      '';
     };
 
     i18n.defaultLocale = lib.mkDefault "en_US.UTF-8";

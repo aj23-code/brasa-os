@@ -5,6 +5,18 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Smoother window dragging on AMD graphics** (`modules/desktop/base.nix`, `brasa.responsiveGpu`, on by default): the frame timing switch showed that dragging windows on Blaze's 165 Hz screen missed a refresh on 3–4% of frames, while the compositor's own work took 0.2 ms of the 6.1 ms. Holding the RX 9070 XT at its high power level took that to none: on `auto` it clocks up too slowly for short bursts of drawing. A new service, `brasa-responsive-gpu`, does this at boot and after sleep, on desktops only (no battery; a wireless mouse's doesn't count), for AMD cards driving a screen (not an unused built-in GPU), and only from `auto` (a level set by hand or by LACT stays). It cost about 2 W at idle (39.3 W against 41.4 W), as newer cards still power down between frames.
+  - Tried on Blaze: the service set the RX 9070 XT to high and left the unused built-in GPU on auto.
+
+- **The app menu opens at once** (`ui/panel-test/src/app_menu.rs`, `modules/desktop/brasa-session.nix`): it was a new program each time Super or the dock's button was pressed, setting up the GPU and reading every app's desktop file and icon before it could show anything. The session now keeps it running in the background (`kindling-panel-test apps-daemon`, a fourth panel service), and `kindling-panel-test apps` only asks it, over a socket in `$XDG_RUNTIME_DIR/brasa`, to open or close. Each open is a fresh surface on the screen in use; the app list is read again after each close, so new installs show up. A 1-pixel invisible surface stays up in between, as the toolkit otherwise tears down its GPU setup whenever its last surface closes. If the background menu isn't running, `apps` runs the menu itself, as before. Costs about 100 MB of memory while running.
+  - Tried on Blaze and working.
+
+- **Frame timing debug switch** (`ui/compositor/src/backend/udev.rs`): while the file `$XDG_RUNTIME_DIR/brasa/frame-stats` exists, the compositor logs each screen's frame timing every 5 seconds (frames drawn, time to build each, and frames that missed a refresh), to find stutter. Off by default: nothing is counted then, and the file is only looked for every few seconds. `touch` the file to turn it on, remove it to turn it off, no logout needed.
+  - Tried on Blaze: building a frame takes about 0.2 ms on average (3 ms at worst) against a 6.1 ms budget at 165 Hz; dragging windows on the main display misses a refresh on about 3–4% of frames, with none missed otherwise.
+
+- **No black flash when a window opens or comes back from the tray** (`ui/compositor/src/shell.rs`): Chromium-based apps (Steam, Discord, Claude) commit a black first frame, and the compositor showed it straight away, so the window flashed black for a moment before its contents appeared. A new window is now shown on its second picture, or after 150 ms for apps that draw only once.
+  - Tried on Blaze and working.
+
 - **Smoother desktop: the glass blur is only redone when something under it changes** (`ui/compositor/src/blur.rs`, `render.rs`): every frame that showed the bar or dock redrew every window on the screen into a full-size texture and blurred it again, even when nothing under the glass had moved, roughly doubling the cost of each frame at high refresh rates. The blur now redraws only the areas under the bar, dock and menus (with a margin for the blur's reach), and skips the work completely when nothing there changed since the last frame.
   - Tried on Blaze and working.
 
