@@ -65,7 +65,25 @@ struct Menu {
     keeper: Option<IcedId>,
     /// Kept running by the session; otherwise it quits once closed.
     kept: bool,
+    /// The volume meter, while it shows (from `volume`, over the socket).
+    meter: Option<Meter>,
 }
+
+/// The volume meter: a small glass card above the dock with the level, shown
+/// for `METER_TIME` after the last change.
+struct Meter {
+    window: IcedId,
+    level: f32,
+    muted: bool,
+    mic: bool,
+    until: std::time::Instant,
+}
+
+const METER_TIME: Duration = Duration::from_millis(1500);
+const METER_WIDTH: f32 = 280.0;
+const METER_HEIGHT: f32 = 56.0;
+/// Above the dock.
+const METER_LIFT: f32 = 112.0;
 
 /// The icons' ripple: each starts this long after the one before it (by its
 /// row plus column), up to a limit, and rises this far.
@@ -82,6 +100,9 @@ fn ripple_delay(row: usize, column: usize) -> Duration {
 enum Message {
     /// Open the menu, or close it if it is open (from `apps`, over the socket).
     Toggle,
+    /// Show the volume meter (from `volume`, over the socket).
+    Volume { level: f32, muted: bool, mic: bool },
+    MeterTick,
     /// A surface was closed (by the compositor, or once the menu faded out).
     Closed(IcedId),
     Query(String),
@@ -156,12 +177,27 @@ pub fn run_daemon(settings: Settings, size_mode: SizeMode) -> Result<(), iced_la
     serve(settings, size_mode, true)
 }
 
-/// Where the session's menu listens for `apps`.
-fn socket_path() -> std::path::PathBuf {
+/// Where the session's menu listens for `apps` (and `volume`).
+pub fn socket_path() -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("brasa/app-menu.sock")
 }
 
-/// Each connection to the socket: open or close the menu.
+/// What a connection asks: "volume <level> <muted> <speaker|mic>" shows the
+/// volume meter; anything else ("toggle") opens or closes the menu.
+fn request(line: &str) -> Message {
+    let mut words = line.split_whitespace();
+    if words.next() == Some("volume") {
+        let level = words.next().and_then(|w| w.parse::<f32>().ok());
+        let muted = words.next() == Some("1");
+        let mic = words.next() == Some("mic");
+        if let Some(level) = level {
+            return Message::Volume { level, muted, mic };
+        }
+    }
+    Message::Toggle
+}
+
+/// Each connection to the socket: open or close the menu, or show the volume.
 fn toggles() -> impl futures::Stream<Item = Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let path = socket_path();
@@ -174,7 +210,12 @@ fn toggles() -> impl futures::Stream<Item = Message> {
         Ok(listener) => {
             std::thread::spawn(move || {
                 for connection in listener.incoming() {
-                    if connection.is_ok() && tx.unbounded_send(Message::Toggle).is_err() {
+                    let Ok(connection) = connection else { continue };
+                    use std::io::BufRead;
+                    let _ = connection.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut line = String::new();
+                    let _ = std::io::BufReader::new(connection).read_line(&mut line);
+                    if tx.unbounded_send(request(&line)).is_err() {
                         break;
                     }
                 }
@@ -213,6 +254,21 @@ fn keeper_surface() -> NewLayerShellSettings {
         output_option: OutputOption::None,
         events_transparent: true,
         namespace: Some("brasa-apps-keeper".to_string()),
+    }
+}
+
+/// The volume meter's surface: centred above the dock, taking no input.
+fn meter_surface(scale: f32) -> NewLayerShellSettings {
+    NewLayerShellSettings {
+        size: Some(((METER_WIDTH * scale) as u32, (METER_HEIGHT * scale) as u32)),
+        layer: Layer::Overlay,
+        anchor: Anchor::Bottom,
+        exclusive_zone: None,
+        margin: Some((0, 0, (METER_LIFT * scale) as i32, 0)),
+        keyboard_interactivity: KeyboardInteractivity::None,
+        output_option: OutputOption::None,
+        events_transparent: true,
+        namespace: Some("kindling-osd".to_string()),
     }
 }
 
@@ -257,6 +313,7 @@ fn serve(settings: Settings, size_mode: SizeMode, kept: bool) -> Result<(), iced
                 window: None,
                 keeper: None,
                 kept,
+                meter: None,
             };
             let task = if kept {
                 let (id, task) = Message::layershell_open(keeper_surface());
@@ -290,8 +347,11 @@ fn serve(settings: Settings, size_mode: SizeMode, kept: bool) -> Result<(), iced
         if menu.kept {
             subs.push(iced::Subscription::run(toggles));
         }
-        if menu.window.is_some() {
+        if menu.window.is_some() || menu.meter.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Look));
+        }
+        if menu.meter.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::MeterTick));
         }
         // Frames while the ripple or the fade-out runs.
         if menu.window.is_some() && (menu.opened.running(RIPPLE_MAX) || menu.closing.is_some()) {
@@ -376,10 +436,33 @@ fn update(menu: &mut Menu, message: Message) -> Task<Message> {
             }
             leave(menu, None);
         }
+        Message::Volume { level, muted, mic } => {
+            let until = std::time::Instant::now() + METER_TIME;
+            if let Some(m) = &mut menu.meter {
+                *m = Meter { window: m.window, level, muted, mic, until };
+            } else {
+                if let Some(look) = menu.look.changed() {
+                    menu.mode = look.mode;
+                }
+                let (window, task) = Message::layershell_open(meter_surface(menu.size_mode.scale()));
+                menu.meter = Some(Meter { window, level, muted, mic, until });
+                return task;
+            }
+        }
+        Message::MeterTick => {
+            if let Some(m) = menu.meter.as_ref().filter(|m| m.until <= std::time::Instant::now()) {
+                let id = m.window;
+                menu.meter = None;
+                return Task::done(Message::RemoveWindow(id));
+            }
+        }
         Message::Closed(id) => {
             if menu.keeper == Some(id) {
                 // Its screen went away: start again (the session restarts it).
                 std::process::exit(0);
+            }
+            if menu.meter.as_ref().is_some_and(|m| m.window == id) {
+                menu.meter = None;
             }
             if menu.window == Some(id) {
                 menu.window = None;
@@ -451,9 +534,59 @@ fn tile<'a>(mode: Mode, index: usize, app: &'a Listed, shown: f32) -> Element<'a
     mouse_area(tile).on_right_press(Message::Context(index)).into()
 }
 
+/// The volume meter: the speaker (or microphone), a bar, and the level.
+fn meter_view(mode: Mode, m: &Meter) -> Element<'_, Message> {
+    use kindling::icons::{icon, Icon, Weight};
+    let p = mode.palette();
+    let level = if m.muted { 0.0 } else { m.level.clamp(0.0, 1.0) };
+    let symbol = if m.mic {
+        Icon::Microphone
+    } else if m.muted || level < 0.01 {
+        Icon::SpeakerMuted
+    } else if level < 0.34 {
+        Icon::SpeakerNone
+    } else if level < 0.67 {
+        Icon::SpeakerLow
+    } else {
+        Icon::SpeakerHigh
+    };
+    let symbol_color = if m.muted { p.text.secondary } else { p.text.primary };
+    let filled = level.max(0.0);
+    let track = container(
+        row![
+            container(Space::new()).width(Length::FillPortion((filled * 1000.0).round() as u16)).height(Length::Fill).style(move |_| container::Style {
+                background: Some(Background::Color(p.accent.brand)),
+                border: border::rounded(radius::PILL),
+                ..container::Style::default()
+            }),
+            Space::new().width(Length::FillPortion(((1.0 - filled) * 1000.0).round() as u16)),
+        ]
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(6.0)
+    .style(move |_| container::Style { background: Some(Background::Color(p.control_hover)), border: border::rounded(radius::PILL), ..container::Style::default() });
+    let words = if m.muted { "Muted".to_string() } else { format!("{}%", (m.level * 100.0).round() as i32) };
+    let amount = kindling::styled(words, type_scale::LABEL).color(p.text.secondary).width(44.0).align_x(Alignment::End);
+    container(
+        row![icon(symbol, Weight::Regular, 20.0, symbol_color), track, amount]
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding([0.0, space::LG])
+    .center_y(Length::Fill)
+    .style(kindling::glass_style(mode, Material::Regular, radius::XL))
+    .into()
+}
+
 fn view(menu: &Menu, window: IcedId) -> Element<'_, Message> {
     if menu.keeper == Some(window) {
         return Space::new().into();
+    }
+    if let Some(m) = menu.meter.as_ref().filter(|m| m.window == window) {
+        return meter_view(menu.mode, m);
     }
     let mode = menu.mode;
     let look = Look::new(mode, menu.size_mode);

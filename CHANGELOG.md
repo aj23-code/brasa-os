@@ -5,10 +5,13 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Volume keys, with a meter and a tick** (asked for by the user: a USB headset's volume wheel did nothing): the compositor now handles the volume keys (up, down, mute, mic mute) that keyboards, headset wheels and knobs send, everywhere, full-screen games too (`ui/compositor/src/input.rs`). Each runs `kindling-panel-test volume` (`ui/panel-test/src/volume.rs`): 5% steps up to 100% through `wpctl`, a short volume tick at the new level, and a volume meter above the dock, drawn by the app menu's daemon (`ui/panel-test/src/app_menu.rs`) for a second and a half.
+  - Tried on Blaze and working (Logitech PRO X Wireless headset wheel, GMMK 3 knob, in a full-screen game too).
+
 - **Faster screen and window sharing, with the pointer in shared windows** (asked for by the user):
   - GPU buffers (DMA-BUF): screen and window captures through the ext protocols now offer the drawing GPU's buffers (XRGB8888 and ARGB8888, in every layout the GPU can draw), so the compositor draws each frame straight into a buffer the portal passes on over PipeWire, instead of drawing offscreen, reading it back into memory and copying it. Shared memory stays as the fallback; `BRASA_CAPTURE_NO_DMABUF=1` turns GPU buffers off (`ui/compositor/src/image_capture.rs`, `ui/compositor/src/backend/udev.rs`).
   - The pointer in shared windows: when the app asks for the cursor (Discord and browsers do), the pointer is drawn into a shared window while it's over it, and the window's picture updates as the pointer moves.
-  - Tried on Blaze and working (screen and window sharing, the pointer); whether Discord's streams took the GPU buffers or the shared-memory fallback wasn't checked.
+  - Tried on Blaze and working (screen and window sharing, the pointer). Confirmed in PipeWire while Discord shared: the stream took GPU buffers (BGRA at 1920×1080, in an AMD tiled layout), not the shared-memory fallback.
 
 - **Screen and window sharing in Discord and other apps** (found on Blaze: sharing did nothing):
   - Screens: with two screens, Brasa's screen picker answered the portal with "Monitor: DP-1", but xdg-desktop-portal-wlr 0.9 wants back the whole line it offered ("Monitor: DP-1 <make and model>"), so it shared nothing. The picker now returns that line (`modules/desktop/brasa-session.nix`).

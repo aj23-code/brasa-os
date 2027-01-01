@@ -71,6 +71,9 @@ pub enum Under {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    /// A volume key (of a keyboard, a headset's wheel or a knob): "up",
+    /// "down", "mute" or "mic-mute", for `kindling-panel-test volume`.
+    Volume(&'static str),
     Terminal,
     Close,
     Cycle,
@@ -251,6 +254,7 @@ impl Brasa {
             }
             Action::PowerButton => crate::power::button(self),
             Action::Screenshot(all) => crate::spawn(&["brasa-screenshot".to_string(), if all { "screen" } else { "area" }.to_string()], &self.socket_name),
+            Action::Volume(what) => crate::spawn(&["kindling-panel-test".to_string(), "volume".to_string(), what.to_string()], &self.socket_name),
             Action::Clipboard => crate::spawn(&["kindling-panel-test".to_string(), "clipboard".to_string()], &self.socket_name),
             // The menu is the shell's program again; run a second time, it closes.
             Action::AppMenu => crate::spawn(&["kindling-panel-test".to_string(), "apps".to_string()], &self.socket_name),
@@ -747,6 +751,14 @@ fn shortcut(mods: &ModifiersState, sym: u32, latin: Option<u32>, kiosk: bool) ->
     if mods.ctrl && mods.alt && key == keysyms::KEY_BackSpace {
         return Some(Action::Quit);
     }
+    // Volume keys, everywhere (they can't leave an app).
+    match sym {
+        keysyms::KEY_XF86AudioRaiseVolume => return Some(Action::Volume("up")),
+        keysyms::KEY_XF86AudioLowerVolume => return Some(Action::Volume("down")),
+        keysyms::KEY_XF86AudioMute => return Some(Action::Volume("mute")),
+        keysyms::KEY_XF86AudioMicMute => return Some(Action::Volume("mic-mute")),
+        _ => {}
+    }
     if kiosk {
         // A kiosk shows one app; no window shortcuts that could escape it.
         return None;
@@ -845,6 +857,8 @@ mod tests {
         assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_q, None, false), None);
         assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_Print, None, false), Some(Action::Screenshot(false)));
         assert_eq!(shortcut(&mods(true, false, false), keysyms::KEY_v, None, false), Some(Action::Clipboard));
+        assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_XF86AudioRaiseVolume, None, false), Some(Action::Volume("up")));
+        assert_eq!(shortcut(&mods(false, false, false), keysyms::KEY_XF86AudioMute, None, true), Some(Action::Volume("mute")));
     }
 
     #[test]
