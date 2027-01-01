@@ -814,8 +814,21 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
     if let (false, Some(cache)) = (glass.is_empty(), scene.blur.as_deref_mut()) {
         if let Some(shaders) = crate::blur::BlurShaders::get(renderer) {
             let radius = glass.iter().map(|(_, g)| g.radius).fold(0.0, f32::max) * scale.x as f32;
+            // Where the glass is, with room for the blur to reach in from
+            // around it (and for the rim's bending).
+            let margin = (radius * 2.0).ceil() as i32 + 16;
+            let regions: Vec<Rectangle<i32, Physical>> = glass
+                .iter()
+                .filter_map(|(s, _)| {
+                    let geo = map.layer_geometry(s)?;
+                    let loc = layer_draw_loc(s, geo).to_physical_precise_round(scale);
+                    let size = geo.size.to_physical_precise_round(scale);
+                    let r = Rectangle::<i32, Physical>::new(loc, size);
+                    Some(Rectangle::new((r.loc.x - margin, r.loc.y - margin).into(), (r.size.w + 2 * margin, r.size.h + 2 * margin).into()))
+                })
+                .collect();
             let ob = cache.entry(output.name()).or_default();
-            match ob.blur(renderer, &shaders, output_size, scale, &lower, scene.theme.background, radius) {
+            match ob.blur(renderer, &shaders, output_size, scale, &lower, scene.theme.background, radius, &regions) {
                 Ok(tex) => blurred = Some((tex, shaders)),
                 Err(err) => tracing::warn!("blur failed: {err}"),
             }

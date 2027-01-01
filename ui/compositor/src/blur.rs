@@ -23,6 +23,7 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
+            damage::OutputDamageTracker,
             element::{surface::WaylandSurfaceRenderElement, Element, Id, Kind, RenderElement, UnderlyingStorage},
             gles::{ffi, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType},
             utils::{draw_render_elements, CommitCounter},
@@ -284,6 +285,11 @@ pub struct OutputBlur {
     /// Stable identities for each panel's blur element, by surface.
     ids: std::collections::HashMap<smithay::reexports::wayland_server::backend::ObjectId, Id>,
     commit: CommitCounter,
+    /// What changed below the panels since the last frame.
+    damage: Option<OutputDamageTracker>,
+    /// The areas the backdrop was last drawn for (the glass, with a margin).
+    drawn: Vec<Rectangle<i32, Physical>>,
+    scale: Option<Scale<f64>>,
 }
 
 fn clamp_texture(renderer: &mut GlesRenderer, tex: &GlesTexture) {
@@ -302,6 +308,7 @@ impl OutputBlur {
             return Ok(());
         }
         self.levels.clear();
+        self.drawn.clear();
         for i in 0..=steps {
             let s = Size::<i32, Buffer>::from(((size.w >> i).max(1), (size.h >> i).max(1)));
             let tex: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, s)?;
@@ -314,6 +321,14 @@ impl OutputBlur {
 
     /// Draw `below` (everything under the panels) and blur it. Returns the
     /// blurred texture (half the output size) to sample under each panel.
+    ///
+    /// Only `regions` (where glass is, with a margin for the blur's reach)
+    /// are drawn, and only when something below changed there: otherwise the
+    /// last texture is reused and the blur elements stay undamaged, so the
+    /// panels aren't repainted. Before, every frame redrew every window into a
+    /// full-screen texture and repainted the glass, roughly doubling the cost
+    /// of a frame whenever the bar or dock was on screen (even for a pointer
+    /// move or a window changing far from them).
     #[allow(clippy::too_many_arguments)]
     pub fn blur<E: RenderElement<GlesRenderer>>(
         &mut self,
@@ -324,21 +339,40 @@ impl OutputBlur {
         below: &[E],
         clear: Rgba,
         radius_px: f32,
+        regions: &[Rectangle<i32, Physical>],
     ) -> Result<GlesTexture, GlesError> {
         let (steps, offset) = passes_for(radius_px);
         self.ensure(renderer, size, steps)?;
+        let full = Rectangle::from_size(size);
+        let regions: Vec<_> = regions.iter().filter_map(|r| r.intersection(full)).collect();
+
+        // What changed below since the last frame (None: nothing).
+        if self.scale != Some(scale) || self.damage.is_none() {
+            self.damage = Some(OutputDamageTracker::new(size, scale, Transform::Normal));
+            self.scale = Some(scale);
+            self.drawn.clear();
+        }
+        let tracker = self.damage.as_mut().unwrap();
+        let changed = match tracker.damage_output(1, below) {
+            Ok((Some(damage), _)) => damage.iter().any(|d| regions.iter().any(|r| r.overlaps(*d))),
+            Ok((None, _)) => false,
+            Err(_) => true,
+        };
+        if !changed && self.drawn == regions && !regions.is_empty() {
+            return Ok(self.levels[1.min(steps)].clone());
+        }
         self.commit.increment();
 
-        // 1. The backdrop.
+        // 1. The backdrop, where the glass is.
         {
             let mut target = renderer.bind(&mut self.levels[0])?;
-            let full = Rectangle::from_size(size);
             let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
-            frame.clear(clear.into(), &[full])?;
-            draw_render_elements(&mut frame, scale, below, &[full])?;
+            frame.clear(clear.into(), &regions)?;
+            draw_render_elements(&mut frame, scale, below, &regions)?;
             // Same GL context: later passes are ordered after this one.
             let _ = frame.finish()?;
         }
+        self.drawn = regions;
 
         // 2. Down, then back up to level 1.
         for i in 1..=steps {

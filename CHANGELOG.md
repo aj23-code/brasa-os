@@ -5,6 +5,12 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Smoother desktop: the glass blur is only redone when something under it changes** (`ui/compositor/src/blur.rs`, `render.rs`): every frame that showed the bar or dock redrew every window on the screen into a full-size texture and blurred it again, even when nothing under the glass had moved, roughly doubling the cost of each frame at high refresh rates. The blur now redraws only the areas under the bar, dock and menus (with a margin for the blur's reach), and skips the work completely when nothing there changed since the last frame.
+  - Tried on Blaze and working.
+
+- **App menu wouldn't open after it was opened from the dock** (found on Blaze): the dock (and bar) started programs and never collected them when they exited, so each left a zombie process behind. The app menu checks whether it is already open by the process id it saved, found the zombie under it, and closed itself at once on every later press. Programs started from the dock and bar are now collected when they exit, and the menu no longer counts a process that has exited as open.
+  - Tried on Blaze and working.
+
 - **The installer is the way to install:** it has installed Blaze on a real desktop PC, so docs/installing.md now leads with it (the manual steps stay, for cases it doesn't cover), and the README and docs/direction.md no longer say it's VM-only.
 
 - **Flatpak apps show the right time** (found on Blaze with Discord): Flatpak takes the time zone from `/etc/localtime` only when it points into `/usr/share/zoneinfo`, else from `/etc/timezone`, else UTC. NixOS's link goes through `/etc/zoneinfo`, and with the zone left to Settings it writes no `/etc/timezone`, so Flatpak apps showed UTC. A service, `brasa-timezone-file` (`modules/desktop/base.nix`), now writes `/etc/timezone` from `/etc/localtime` at boot and whenever it changes. Tried on Blaze and working.
