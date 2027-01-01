@@ -5,6 +5,8 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Flatpak apps show the right time** (found on Blaze with Discord): Flatpak takes the time zone from `/etc/localtime` only when it points into `/usr/share/zoneinfo`, else from `/etc/timezone`, else UTC. NixOS's link goes through `/etc/zoneinfo`, and with the zone left to Settings it writes no `/etc/timezone`, so Flatpak apps showed UTC. A service, `brasa-timezone-file` (`modules/desktop/base.nix`), now writes `/etc/timezone` from `/etc/localtime` at boot and whenever it changes. Tried on Blaze and working.
+
 - **User guide for the desktop:** docs/using.md gains *Getting around the desktop* (a table of every keyboard shortcut, windows and snapping, the dock, the main display), and docs/gaming.md *Playing games on the desktop* (which screen, display modes, the mouse, hiding the dock), both in plain language; the README's documentation table points to them.
 
 - **Early-status note brought up to date:** the README and each release's notes no longer say Brasa has only run in a virtual machine; it runs day to day on a real desktop PC (Blaze). The installer is still only tried in the VM.

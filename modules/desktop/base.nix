@@ -20,6 +20,31 @@
     # Settings (Date & time) through timedated: NixOS would lock it if set
     # here. Without one, the clock shows UTC.
     time.timeZone = null;
+
+    # Flatpak apps (Discord, ...) take the time zone from /etc/localtime only
+    # if it points into /usr/share/zoneinfo, else from /etc/timezone, else UTC.
+    # NixOS's link goes through /etc/zoneinfo and, with time.timeZone null,
+    # writes no /etc/timezone, so they showed UTC. Keep /etc/timezone in step
+    # with /etc/localtime, at boot and whenever Settings changes it.
+    systemd.services.brasa-timezone-file = {
+      description = "Write /etc/timezone from /etc/localtime, for Flatpak apps";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        zone=$(readlink /etc/localtime | sed -n 's#.*/zoneinfo/##p')
+        if [ -n "$zone" ]; then
+          echo "$zone" > /etc/timezone.new && mv /etc/timezone.new /etc/timezone
+        else
+          rm -f /etc/timezone
+        fi
+      '';
+    };
+    systemd.paths.brasa-timezone-file = {
+      wantedBy = [ "multi-user.target" ];
+      # The link itself is replaced, so watch it without following it.
+      pathConfig.PathChanged = "/etc/localtime";
+    };
+
     i18n.defaultLocale = lib.mkDefault "en_US.UTF-8";
 
     # Brasa, not NixOS, in the boot menu, os-release and the login screen. The
