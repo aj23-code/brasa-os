@@ -101,7 +101,7 @@ pub fn card_size() -> Size<i32, Logical> {
 
 /// Windows front to back, then the minimised ones, the latest first.
 fn order(state: &Brasa) -> Vec<Window> {
-    let mut v: Vec<Window> = state.space.elements().rev().cloned().collect();
+    let mut v: Vec<Window> = state.space.elements().rev().filter(|w| !crate::shell::is_notification(w)).cloned().collect();
     v.extend(state.minimized.iter().rev().cloned());
     v
 }

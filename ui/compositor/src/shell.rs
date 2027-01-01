@@ -65,6 +65,52 @@ pub struct WindowData {
     /// When a window not yet shown committed its first picture: it is shown
     /// on its next one (see `FIRST_FRAME_WAIT`).
     pub first_buffer: Option<std::time::Instant>,
+    /// An X11 app's notification popup (`X11_NOTIFICATION`): shown in the
+    /// main display's corner, on top, never focused, not in the dock or Alt+Tab.
+    pub notification: bool,
+}
+
+/// The app id xwayland-satellite gives an X11 app's notification popup (Steam's
+/// toasts, or any window of type _NET_WM_WINDOW_TYPE_NOTIFICATION), made a
+/// window of its own instead of a popup of the app's main window, where it
+/// was hidden whenever that window was minimised or in the tray
+/// (`pkgs/xwayland-satellite-games.patch`).
+pub const X11_NOTIFICATION: &str = "brasa-x11-notification";
+
+/// Gap between a notification popup and the edges of the free area.
+const NOTIFICATION_MARGIN: i32 = 12;
+
+pub fn is_notification(window: &Window) -> bool {
+    WindowData::with(window, |d| d.notification)
+}
+
+/// In the bottom-right corner of the main display's free area (above the
+/// dock and clear of the bar), whatever the resolution, on top.
+fn place_notification(state: &mut Brasa, window: &Window) {
+    let Some(output) = new_window_output(state) else { return };
+    let area = usable_area(state, &output);
+    let size = window.geometry().size;
+    let x = (area.loc.x + area.size.w - size.w - NOTIFICATION_MARGIN).max(area.loc.x);
+    let y = (area.loc.y + area.size.h - size.h - NOTIFICATION_MARGIN).max(area.loc.y);
+    state.space.map_element(window.clone(), (x, y), false);
+    state.space.raise_element(window, false);
+    state.queue_redraw_all();
+}
+
+/// Keep notification popups above the windows (after another was raised).
+fn raise_notifications(state: &mut Brasa) {
+    let notes: Vec<Window> = state.space.elements().filter(|w| is_notification(w)).cloned().collect();
+    for n in notes {
+        state.space.raise_element(&n, false);
+    }
+}
+
+/// The top window that isn't a notification popup, on `output` if given.
+pub fn top_window<'a>(space: &'a smithay::desktop::Space<Window>, output: Option<&'a Output>) -> Option<&'a Window> {
+    match output {
+        Some(o) => space.elements_for_output(o).filter(|w| !is_notification(w)).last(),
+        None => space.elements().filter(|w| !is_notification(w)).last(),
+    }
 }
 
 /// How long a new window may wait for its second picture before it is shown
@@ -249,6 +295,14 @@ fn read_ssd(window: &Window) -> bool {
 
 /// Put a new window on screen, now it has a picture worth showing.
 fn show_new_window(state: &mut Brasa, window: &Window) {
+    if toplevel_app_id(window).as_deref() == Some(X11_NOTIFICATION) {
+        WindowData::with(window, |d| {
+            d.notification = true;
+            d.ssd = false;
+        });
+        place_notification(state, window);
+        return;
+    }
     WindowData::with(window, |d| {
         d.ssd = read_ssd(window);
         d.title_dirty = true;
@@ -312,6 +366,13 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
 
     // A shown window whose decoration mode changed.
     if let Some(window) = state.window_for_surface(surface) {
+        // A notification popup: no title bar; back in its corner if its size changed.
+        if is_notification(&window) {
+            if state.space.element_geometry(&window).is_some_and(|g| g.size != window.geometry().size) {
+                place_notification(state, &window);
+            }
+            return;
+        }
         let ssd = read_ssd(&window);
         let changed = WindowData::with(&window, |d| {
             let changed = d.ssd != ssd;
@@ -500,7 +561,12 @@ fn replace_if_resized(state: &mut Brasa, window: &Window) {
 }
 
 pub fn focus_window(state: &mut Brasa, window: &Window, serial: Serial) {
+    // A notification popup is clicked, never focused.
+    if is_notification(window) {
+        return;
+    }
     state.space.raise_element(window, true);
+    raise_notifications(state);
     if state.layer_focus.is_some() || state.lock.locked {
         return;
     }
@@ -522,7 +588,7 @@ pub fn focus_top_window(state: &mut Brasa) {
         }
         return;
     }
-    let top = state.space.elements().last().cloned();
+    let top = top_window(&state.space, None).cloned();
     match top {
         Some(window) => focus_window(state, &window, SERIAL_COUNTER.next_serial()),
         None => {

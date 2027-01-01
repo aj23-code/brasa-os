@@ -11,7 +11,12 @@
 # its pointer came out offset from where Brasa showed it. The same patch keeps
 # each toplevel at its screen's corner in X: upstream moved it only when its
 # screen changed, so a game that placed its window at 0,0 before showing it
-# stayed there, and Wine thought it was on the other screen.
+# stayed there, and Wine thought it was on the other screen. It also makes an
+# X11 app's notification popup (Steam's toasts, or a window typed
+# _NET_WM_WINDOW_TYPE_NOTIFICATION) a window of its own, with the app id
+# "brasa-x11-notification", instead of a popup of the app's last focused
+# window, where it was hidden whenever that window was minimised or in the
+# tray; Brasa shows it in the main display's corner.
 { xwayland-satellite }:
 xwayland-satellite.overrideAttrs (old: {
   patches = (old.patches or [ ]) ++ [

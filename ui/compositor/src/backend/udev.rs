@@ -882,7 +882,7 @@ fn vrr_wanted(space: &smithay::desktop::Space<smithay::desktop::Window>, output:
     if std::env::var("BRASA_VRR").is_ok_and(|v| v == "off") {
         return false;
     }
-    space.elements_for_output(output).last().is_some_and(crate::shell::is_fullscreen)
+    crate::shell::top_window(space, Some(output)).is_some_and(crate::shell::is_fullscreen)
 }
 
 fn set_vrr(surface: &mut OutputSurface, want: bool) {

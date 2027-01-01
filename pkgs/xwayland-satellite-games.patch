@@ -1,6 +1,6 @@
 diff -ru a/src/server/mod.rs b/src/server/mod.rs
---- a/src/server/mod.rs	2026-12-30 19:17:37.101509123 -0600
-+++ b/src/server/mod.rs	2026-12-30 19:46:40.194764792 -0600
+--- a/src/server/mod.rs	2026-12-30 19:17:37.101509094 -0600
++++ b/src/server/mod.rs	2027-01-01 15:47:31.250297056 -0600
 @@ -156,13 +156,27 @@
          connection: &mut C,
      ) {
@@ -61,10 +61,88 @@ diff -ru a/src/server/mod.rs b/src/server/mod.rs
              .collect::<Vec<_>>();
          for (entity, (win, dims)) in iter.into_iter() {
              self.connection.set_window_dims(win, dims);
+@@ -979,8 +1006,9 @@
+ 
+         let mut win = data.get::<&mut WindowData>().unwrap();
+ 
++        let notification = win.attrs.role == WindowRole::Notification;
+         let class = win.attrs.class.insert(class);
+-        if let Some(role) = data.get::<&SurfaceRole>() {
++        if let Some(role) = data.get::<&SurfaceRole>().filter(|_| !notification) {
+             if let SurfaceRole::Toplevel(Some(data)) = &*role {
+                 data.toplevel.set_app_id(class.to_string());
+             }
+@@ -1551,6 +1579,10 @@
+         {
+             toplevel.set_app_id(class.to_string());
+         }
++        // Brasa: the compositor knows notification popups by this app id.
++        if window.attrs.role == WindowRole::Notification {
++            toplevel.set_app_id("brasa-x11-notification".to_string());
++        }
+         if let Some(title) = window
+             .attrs
+             .title
 diff -ru a/src/xstate/mod.rs b/src/xstate/mod.rs
---- a/src/xstate/mod.rs	2026-12-30 19:17:37.101899858 -0600
-+++ b/src/xstate/mod.rs	2026-12-30 19:17:46.177318739 -0600
-@@ -1350,6 +1350,18 @@
+--- a/src/xstate/mod.rs	2026-12-30 19:17:37.101899862 -0600
++++ b/src/xstate/mod.rs	2027-01-01 15:47:31.249953060 -0600
+@@ -644,6 +644,7 @@
+         if title.is_none() {
+             title = self.get_wm_name(window)?;
+         }
++        let title_text = title.as_ref().map(|t| t.name().to_string());
+         if let Some(name) = title {
+             server_state.set_win_title(window, name);
+         }
+@@ -687,6 +688,7 @@
+             motif_wm_hints,
+             wm_class,
+             wm_normal_hints: size_hints,
++            title: title_text,
+         };
+         let role = heuristics.guess_window_role(&self.window_atoms);
+         if log::log_enabled!(target: "window_role_heuristics", log::Level::Debug) {
+@@ -962,6 +964,7 @@
+         utility => b"_NET_WM_WINDOW_TYPE_UTILITY" only_if_exists = false,
+         tooltip => b"_NET_WM_WINDOW_TYPE_TOOLTIP" only_if_exists = false,
+         combo => b"_NET_WM_WINDOW_TYPE_COMBO" only_if_exists = false,
++        notification => b"_NET_WM_WINDOW_TYPE_NOTIFICATION" only_if_exists = false,
+     }
+ }
+ 
+@@ -1150,6 +1153,12 @@
+     /// A special type of toplevel which is constrained to a fixed size
+     /// Commonly the window which displays while the main application is starting up
+     Splash,
++    /// Brasa: a notification popup (Steam's toasts, _NET_WM_WINDOW_TYPE_NOTIFICATION).
++    /// A toplevel of its own with the app id "brasa-x11-notification", so the
++    /// compositor shows it in the main display's corner. As a popup of the
++    /// app's main window it was hidden whenever that window was minimised or
++    /// in the tray.
++    Notification,
+ }
+ impl WindowRole {
+     /// Define a toplevel or popup with no special properties
+@@ -1174,9 +1183,18 @@
+     motif_wm_hints: Option<motif::Hints>,
+     wm_class: Option<String>,
+     wm_normal_hints: Option<WmNormalHints>,
++    /// Brasa: the window's title, to recognise Steam's toasts.
++    title: Option<String>,
+ }
+ impl WindowRoleHeuristics {
+     fn guess_window_role(&self, window_atoms: &WindowTypes) -> WindowRole {
++        // Brasa: notification popups, typed as such or Steam's toasts
++        // (override-redirect, named "notificationtoasts_...").
++        if self.window_types.contains(&window_atoms.notification)
++            || (self.override_redirect && self.title.as_deref().is_some_and(|t| t.starts_with("notificationtoasts")))
++        {
++            return WindowRole::Notification;
++        }
+         if self.override_redirect {
+             return WindowRole::Popup;
+         }
+@@ -1350,6 +1368,18 @@
              "new outputs: {:?} | primary: {:?}",
              self.outputs, self.primary_output
          );
@@ -83,7 +161,7 @@ diff -ru a/src/xstate/mod.rs b/src/xstate/mod.rs
      }
  
      fn root_window(&self) -> x::Window {
-@@ -1357,6 +1369,15 @@
+@@ -1357,6 +1387,15 @@
      }
  }
  
@@ -99,7 +177,7 @@ diff -ru a/src/xstate/mod.rs b/src/xstate/mod.rs
  impl XConnection for RealConnection {
      type X11Selection = Selection;
      fn set_window_dims(
-@@ -1405,6 +1426,11 @@
+@@ -1405,6 +1444,11 @@
      }
  
      fn focus_window(&mut self, window: x::Window, output_name: Option<String>) {
@@ -111,3 +189,53 @@ diff -ru a/src/xstate/mod.rs b/src/xstate/mod.rs
          trace!("{window:?} {output_name:?}");
          if let Err(e) = self.connection.send_and_check_request(&x::SetInputFocus {
              focus: window,
+diff -ru a/src/xstate/tests.rs b/src/xstate/tests.rs
+--- a/src/xstate/tests.rs	2026-12-30 19:17:37.098361015 -0600
++++ b/src/xstate/tests.rs	2027-01-01 15:54:35.293300203 -0600
+@@ -15,6 +15,7 @@
+             utility: Atom::new(0x109),
+             tooltip: Atom::new(0x109),
+             combo: Atom::new(0x10a),
++            notification: Atom::new(0x10b),
+         }
+     }
+ }
+@@ -240,6 +241,7 @@
+             window_types: vec![win_types.utility, win_types.normal],
+             wm_class: Some("wechat".into()),
+             wm_normal_hints: Some(wm_normal_hints.into()),
++            title: None,
+         };
+         assert_eq!(win.guess_window_role(&win_types), WindowRole::Popup);
+     }
+@@ -261,6 +263,7 @@
+             window_types: vec![win_types.utility],
+             motif_wm_hints: Some(motif::Hints::from([0x2_u32, 0, 0, 0, 0].as_slice())),
+             wm_class: Some("Godot".into()),
++            title: None,
+         };
+         assert_eq!(win.guess_window_role(&win_types), WindowRole::Popup);
+     }
+@@ -531,3 +534,22 @@
+         assert_eq!(win.guess_window_role(&win_types), WindowRole::Splash);
+     }
+ }
++
++// Brasa: Steam's toasts, and windows typed as notifications, are their own
++// toplevels (see WindowRole::Notification), not popups of the main window.
++#[test]
++fn brasa_notifications() {
++    let win_types = WindowTypes::new();
++    let steam = WindowRoleHeuristics {
++        override_redirect: true,
++        window_types: vec![win_types.utility],
++        title: Some("notificationtoasts_3_desktop".into()),
++        ..Default::default()
++    };
++    assert_eq!(steam.guess_window_role(&win_types), WindowRole::Notification);
++    let typed = WindowRoleHeuristics { window_types: vec![win_types.notification], ..Default::default() };
++    assert_eq!(typed.guess_window_role(&win_types), WindowRole::Notification);
++    // Other override-redirect windows (menus, tooltips) stay popups.
++    let menu = WindowRoleHeuristics { override_redirect: true, title: Some("menu".into()), ..Default::default() };
++    assert_eq!(menu.guess_window_role(&win_types), WindowRole::Popup);
++}

@@ -148,7 +148,8 @@ fn new_handle(dh: &DisplayHandle, client: &Client, manager: &ZwlrForeignToplevel
 /// Bring every client's list up to date with the windows that exist now.
 pub fn sync(state: &mut Brasa) {
     let dh = state.display_handle.clone();
-    let windows: Vec<Window> = state.space.elements().chain(state.minimized.iter()).cloned().collect();
+    // Notification popups aren't windows to the dock.
+    let windows: Vec<Window> = state.space.elements().chain(state.minimized.iter()).filter(|w| !crate::shell::is_notification(w)).cloned().collect();
     let mut entries = std::mem::take(&mut state.foreign_toplevels.entries);
 
     // Gone.

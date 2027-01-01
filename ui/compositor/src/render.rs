@@ -710,7 +710,7 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
 
     // Windows, top first. A full-screen window on top hides the panels.
     let windows: Vec<&Window> = scene.space.elements_for_output(output).collect();
-    let fullscreen_on_top = windows.last().map(|w| shell::covers_screen(scene.space, w)).unwrap_or(false);
+    let fullscreen_on_top = windows.iter().rev().find(|w| !shell::is_notification(w)).map(|w| shell::covers_screen(scene.space, w)).unwrap_or(false);
     let focused_window = windows.last().cloned();
     // Closed windows fading out, then windows shrinking into the dock, on top.
     for c in scene.closing {

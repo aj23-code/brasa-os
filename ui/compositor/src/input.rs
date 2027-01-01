@@ -339,7 +339,7 @@ impl Brasa {
             return hit;
         }
         let windows: Vec<&Window> = self.space.elements_for_output(&output).collect();
-        let fullscreen_on_top = windows.last().map(|w| shell::covers_screen(&self.space, w)).unwrap_or(false);
+        let fullscreen_on_top = windows.iter().rev().find(|w| !shell::is_notification(w)).map(|w| shell::covers_screen(&self.space, w)).unwrap_or(false);
         if !fullscreen_on_top {
             if let Some(hit) = layer_hit(Layer::Top) {
                 return hit;
