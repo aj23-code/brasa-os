@@ -8,12 +8,17 @@
 //! - The window list: every window the dock lists (not notification popups),
 //!   with its title and app id, for the portal's picker.
 //! - Sources: a screen, or a window from that list.
-//! - Sessions: a client captures a source into its own shared-memory buffers
-//!   (XRGB8888), one frame at a time. A frame waits until the source has
-//!   changed since the session's last frame, so a still screen or window
-//!   costs nothing. A screen is the same scene the screen shows, redrawn
-//!   offscreen; a window is the app's own content (with its menus), without
-//!   Brasa's title bar, shadow or rounded corners, at its screen's scale.
+//! - Sessions: a client captures a source into its own buffers, one frame at
+//!   a time: GPU buffers (DMA-BUF, XRGB8888 or ARGB8888 in the layouts the
+//!   GPU can draw) where the GPU allows, drawn into directly, with nothing
+//!   read back; or shared memory (XRGB8888), drawn offscreen and read back.
+//!   A frame waits until the source has changed since the session's last
+//!   frame, so a still screen or window costs nothing. A screen is the same
+//!   scene the screen shows; a window is the app's own content (with its
+//!   menus), without Brasa's title bar, shadow or rounded corners, at its
+//!   screen's scale, with the pointer drawn in when the client asks for the
+//!   cursor and the pointer is over it. BRASA_CAPTURE_NO_DMABUF=1 offers only
+//!   shared memory.
 //!
 //! While the screen is locked only the lock screen is drawn, so that is all a
 //! screen capture sees; a window capture waits, as the window isn't drawn.
@@ -22,14 +27,20 @@ use std::sync::Mutex;
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{dmabuf::Dmabuf, Buffer as _, Fourcc},
         renderer::{
             damage::OutputDamageTracker,
+            element::{
+                surface::WaylandSurfaceRenderElement,
+                utils::{Relocate, RelocateRenderElement},
+                Element, Kind,
+            },
             gles::{GlesRenderbuffer, GlesRenderer},
             Bind, ExportMem, Offscreen,
         },
     },
     desktop::Window,
+    render_elements,
     output::Output,
     reexports::{
         wayland_protocols::ext::{
@@ -52,10 +63,11 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         },
     },
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::with_states,
         foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
+        dmabuf::get_dmabuf,
         shell::xdg::XdgToplevelSurfaceData,
         shm,
     },
@@ -96,11 +108,35 @@ struct Pending {
     buffer: WlBuffer,
 }
 
+/// GPU buffers captures can use: the drawing GPU's device, and the formats
+/// and layouts (modifiers) it can draw into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DmabufOffer {
+    pub device: u64,
+    pub formats: Vec<(Fourcc, Vec<u64>)>,
+}
+
+impl DmabufOffer {
+    fn allows(&self, dmabuf: &Dmabuf) -> bool {
+        let format = dmabuf.format();
+        let modifier: u64 = format.modifier.into();
+        self.formats.iter().any(|(code, mods)| *code == format.code && mods.contains(&modifier))
+    }
+}
+
+render_elements! {
+    CaptureElement<='a, GlesRenderer>;
+    Screen=&'a OutputElement,
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Cursor=RelocateRenderElement<&'a OutputElement>,
+}
+
 pub struct ImageCaptureState {
     list: ForeignToplevelListState,
     windows: Vec<ListEntry>,
     sessions: Vec<Session>,
     pending: Vec<Pending>,
+    dmabuf: Option<DmabufOffer>,
 }
 
 impl ImageCaptureState {
@@ -108,7 +144,19 @@ impl ImageCaptureState {
         dh.create_global::<Brasa, ExtOutputImageCaptureSourceManagerV1, _>(1, ());
         dh.create_global::<Brasa, ExtForeignToplevelImageCaptureSourceManagerV1, _>(1, ());
         dh.create_global::<Brasa, ExtImageCopyCaptureManagerV1, _>(1, ());
-        ImageCaptureState { list: ForeignToplevelListState::new::<Brasa>(dh), windows: Vec::new(), sessions: Vec::new(), pending: Vec::new() }
+        ImageCaptureState { list: ForeignToplevelListState::new::<Brasa>(dh), windows: Vec::new(), sessions: Vec::new(), pending: Vec::new(), dmabuf: None }
+    }
+
+    /// The GPU buffers to offer (none: shared memory only), from the backend
+    /// when its GPU is set up.
+    pub fn set_dmabuf(&mut self, offer: Option<DmabufOffer>) {
+        let offer = offer.filter(|_| std::env::var_os("BRASA_CAPTURE_NO_DMABUF").is_none());
+        if self.dmabuf != offer {
+            self.dmabuf = offer;
+            for s in &self.sessions {
+                send_constraints(&s.session, s.size, self.dmabuf.as_ref());
+            }
+        }
     }
 
     fn window_for_handle(&self, handle: &ExtForeignToplevelHandleV1) -> Option<Window> {
@@ -231,10 +279,40 @@ fn target_size(space: &smithay::desktop::Space<Window>, target: &Target) -> Opti
 }
 
 /// Tell a session's client the buffers to make.
-fn send_constraints(session: &ExtImageCopyCaptureSessionV1, size: Size<i32, Buffer>) {
+fn send_constraints(session: &ExtImageCopyCaptureSessionV1, size: Size<i32, Buffer>, dmabuf: Option<&DmabufOffer>) {
     session.buffer_size(size.w as u32, size.h as u32);
     session.shm_format(wl_shm::Format::Xrgb8888);
+    if let Some(offer) = dmabuf {
+        session.dmabuf_device(offer.device.to_ne_bytes().to_vec());
+        for (code, mods) in &offer.formats {
+            let bytes: Vec<u8> = mods.iter().flat_map(|m| m.to_ne_bytes()).collect();
+            session.dmabuf_format(*code as u32, bytes);
+        }
+    }
     session.done();
+}
+
+/// The GPU buffers to offer: the formats captures use, in every layout the
+/// GPU can draw them in.
+pub fn dmabuf_offer(device: u64, render_formats: impl IntoIterator<Item = smithay::backend::allocator::Format>) -> Option<DmabufOffer> {
+    use smithay::backend::allocator::Modifier;
+    let mut formats: Vec<(Fourcc, Vec<u64>)> = Vec::new();
+    for f in render_formats {
+        if !matches!(f.code, Fourcc::Xrgb8888 | Fourcc::Argb8888) || f.modifier == Modifier::Invalid {
+            continue;
+        }
+        let m: u64 = f.modifier.into();
+        match formats.iter_mut().find(|(c, _)| *c == f.code) {
+            Some((_, mods)) => {
+                if !mods.contains(&m) {
+                    mods.push(m);
+                }
+            }
+            None => formats.push((f.code, vec![m])),
+        }
+    }
+    formats.sort_by_key(|(c, _)| *c as u32);
+    (!formats.is_empty()).then_some(DmabufOffer { device, formats })
 }
 
 /// After `output` was drawn (`damaged`: something on it changed): fill the
@@ -255,7 +333,12 @@ pub fn after_render(
     }
     if damaged {
         for s in &mut state.sessions {
-            if matches!(&s.target, Target::Screen(o) if o == output) {
+            let on_it = match &s.target {
+                Target::Screen(o) => o == output,
+                // With the cursor: the pointer may have moved over the window.
+                Target::Window(w) => s.cursor && space.outputs_for_element(w).first() == Some(output),
+            };
+            if on_it {
                 s.changed = true;
             }
         }
@@ -264,8 +347,6 @@ pub fn after_render(
         return;
     }
     state.pending.retain(|p| p.frame.is_alive());
-    let mut screen_cursor: Option<Option<(Vec<u8>, Size<i32, Buffer>)>> = None;
-    let mut screen_plain: Option<Option<(Vec<u8>, Size<i32, Buffer>)>> = None;
     for p in std::mem::take(&mut state.pending) {
         let Some(s) = state.sessions.iter_mut().find(|s| s.session == p.session) else {
             p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::Stopped);
@@ -274,33 +355,48 @@ pub fn after_render(
         let ready = s.changed
             && match &s.target {
                 Target::Screen(o) => o == output,
-                // A window is drawn only while it's shown.
-                Target::Window(w) => space.element_location(w).is_some(),
+                // A window is drawn only while it's shown, and (for its
+                // pointer) when its own screen is drawn.
+                Target::Window(w) => space.element_location(w).is_some() && (!s.cursor || space.outputs_for_element(w).first() == Some(output)),
             };
         if !ready {
             state.pending.push(p);
             continue;
         }
-        let image = match &s.target {
-            Target::Screen(_) => {
-                let slot = if s.cursor { &mut screen_cursor } else { &mut screen_plain };
-                slot.get_or_insert_with(|| crate::screencopy::draw(renderer, output, elements, clear, s.cursor)).clone()
-            }
-            Target::Window(w) => draw_window(renderer, w, window_scale(space, w), s.size),
-        };
-        let Some((data, size)) = image else {
-            p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::Unknown);
-            continue;
+        let (size, scale, transform) = match &s.target {
+            Target::Screen(o) => match crate::screencopy::buffer_size(o) {
+                Some(size) => (size, o.current_scale().fractional_scale(), o.current_transform()),
+                None => {
+                    p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::Unknown);
+                    continue;
+                }
+            },
+            Target::Window(w) => (window_size(space, w), window_scale(space, w), Transform::Normal),
         };
         if size != s.size {
             // The source changed size since the client made its buffer.
             s.size = size;
-            send_constraints(&s.session, size);
+            send_constraints(&s.session, size, state.dmabuf.as_ref());
             p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints);
             continue;
         }
-        if crate::screencopy::copy_into(&p.buffer, &data, size, Rectangle::from_size(size)).is_err() {
-            p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints);
+        let parts: Vec<CaptureElement<'_>> = match &s.target {
+            Target::Screen(_) => elements.iter().filter(|e| s.cursor || e.kind() != Kind::Cursor).map(CaptureElement::Screen).collect(),
+            Target::Window(w) => {
+                let mut parts = Vec::new();
+                if s.cursor {
+                    parts.extend(window_cursor(space, output, w, elements));
+                }
+                parts.extend(crate::render::capture_parts(renderer, w, scale).into_iter().map(CaptureElement::Surface));
+                parts
+            }
+        };
+        let drawn = match get_dmabuf(&p.buffer).ok().cloned() {
+            Some(dmabuf) => draw_into_dmabuf(renderer, dmabuf, size, scale, transform, &parts, clear),
+            None => draw_into_shm(renderer, &p.buffer, size, scale, transform, &parts, clear),
+        };
+        if !drawn {
+            p.frame.failed(ext_image_copy_capture_frame_v1::FailureReason::Unknown);
             continue;
         }
         s.changed = false;
@@ -312,35 +408,69 @@ pub fn after_render(
     }
 }
 
-/// A window's own content (and its menus) in a `size` picture at `scale`:
-/// XRGB rows, top first.
-fn draw_window(renderer: &mut GlesRenderer, window: &Window, scale: f64, size: Size<i32, Buffer>) -> Option<(Vec<u8>, Size<i32, Buffer>)> {
-    // The window may have changed size since the session was told its size.
-    let geo = window.geometry().size;
-    let now = Size::<i32, Buffer>::from((((geo.w as f64) * scale).ceil().max(1.0) as i32, ((geo.h as f64) * scale).ceil().max(1.0) as i32));
-    if now != size {
-        return Some((Vec::new(), now));
+/// The pointer's pieces from `output`'s scene, placed over `window` (at its
+/// top left), when the window is on that screen.
+fn window_cursor<'a>(space: &smithay::desktop::Space<Window>, output: &Output, window: &Window, elements: &'a [OutputElement]) -> Vec<CaptureElement<'a>> {
+    let (Some(loc), Some(out)) = (space.element_location(window), space.output_geometry(output)) else { return Vec::new() };
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let origin: Point<i32, Logical> = loc - out.loc;
+    let origin: Point<i32, Physical> = origin.to_physical_precise_round(scale);
+    elements
+        .iter()
+        .filter(|e| e.kind() == Kind::Cursor)
+        .map(|e| CaptureElement::Cursor(RelocateRenderElement::from_element(e, (-origin.x, -origin.y), Relocate::Relative)))
+        .collect()
+}
+
+/// Draw straight into a client's GPU buffer, and wait for the GPU to finish
+/// before the client is told it's ready.
+fn draw_into_dmabuf(renderer: &mut GlesRenderer, mut dmabuf: Dmabuf, size: Size<i32, Buffer>, scale: f64, transform: Transform, parts: &[CaptureElement<'_>], clear: [f32; 4]) -> bool {
+    if dmabuf.width() as i32 != size.w || dmabuf.height() as i32 != size.h {
+        return false;
     }
-    let physical: Size<i32, Physical> = Size::from((size.w, size.h));
-    let elements = crate::render::capture_parts(renderer, window, scale);
+    let physical = size_on_screen(size, transform);
+    let Ok(mut fb) = renderer.bind(&mut dmabuf) else {
+        warn!("capture: can't draw into the app's GPU buffer");
+        return false;
+    };
+    let mut tracker = OutputDamageTracker::new(physical, scale, transform);
+    if let Err(err) = tracker.render_output(renderer, &mut fb, 0, parts, clear) {
+        warn!("capture: could not draw ({err:?})");
+        return false;
+    }
+    drop(fb);
+    // Finished drawing before the app reads it.
+    let _ = renderer.with_context(|gl| unsafe { gl.Finish() });
+    true
+}
+
+/// Draw offscreen, read it back, and copy it into a client's shared memory.
+fn draw_into_shm(renderer: &mut GlesRenderer, buffer: &WlBuffer, size: Size<i32, Buffer>, scale: f64, transform: Transform, parts: &[CaptureElement<'_>], clear: [f32; 4]) -> bool {
+    let physical = size_on_screen(size, transform);
     let mut target: GlesRenderbuffer = match renderer.create_buffer(Fourcc::Abgr8888, size) {
         Ok(t) => t,
         Err(err) => {
-            warn!("window capture: no offscreen buffer ({err})");
-            return None;
+            warn!("capture: no offscreen buffer ({err})");
+            return false;
         }
     };
-    let mut fb = renderer.bind(&mut target).ok()?;
-    let mut tracker = OutputDamageTracker::new(physical, scale, Transform::Normal);
-    if let Err(err) = tracker.render_output(renderer, &mut fb, 0, &elements, [0.0, 0.0, 0.0, 1.0]) {
-        warn!("window capture: could not draw ({err:?})");
-        return None;
+    let Ok(mut fb) = renderer.bind(&mut target) else { return false };
+    let mut tracker = OutputDamageTracker::new(physical, scale, transform);
+    if let Err(err) = tracker.render_output(renderer, &mut fb, 0, parts, clear) {
+        warn!("capture: could not draw ({err:?})");
+        return false;
     }
-    let mapping = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888).ok()?;
-    let data = renderer.map_texture(&mapping).ok()?;
+    let Ok(mapping) = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888) else { return false };
+    let Ok(data) = renderer.map_texture(&mapping) else { return false };
     let mut out = vec![0u8; (size.w * size.h * 4) as usize];
     crate::screencopy::rgba_to_xrgb(data, size.w as usize, size.h as usize, &mut out, size.w as usize * 4, crate::screencopy::flipped());
-    Some((out, size))
+    crate::screencopy::copy_into(buffer, &out, size, Rectangle::from_size(size)).is_ok()
+}
+
+/// A buffer's size as the screen sees it (before its rotation).
+fn size_on_screen(size: Size<i32, Buffer>, transform: Transform) -> Size<i32, Physical> {
+    let s = transform.transform_size(Size::<i32, Physical>::from((size.w, size.h)));
+    Size::from((s.w, s.h))
 }
 
 // Source managers.
@@ -429,7 +559,7 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Brasa {
                     session.stopped();
                     return;
                 };
-                send_constraints(&session, size);
+                send_constraints(&session, size, state.image_capture.dmabuf.as_ref());
                 state.image_capture.sessions.push(Session { session, target, cursor, size, changed: true, frame: None });
             }
             ext_image_copy_capture_manager_v1::Request::CreatePointerCursorSession { session, .. } => {
@@ -537,10 +667,19 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, Mutex<FrameData>> for Brasa {
                     return;
                 };
                 let size = s.size;
-                let fits = shm::with_buffer_contents(&buffer, |_, _, b| {
-                    b.format == wl_shm::Format::Xrgb8888 && b.width == size.w && b.height == size.h && b.stride >= b.width * 4
-                });
-                if !matches!(fits, Ok(true)) {
+                let fits = match get_dmabuf(&buffer) {
+                    Ok(d) => {
+                        state.image_capture.dmabuf.as_ref().is_some_and(|o| o.allows(d)) && d.width() as i32 == size.w && d.height() as i32 == size.h
+                    }
+                    Err(_) => matches!(
+                        shm::with_buffer_contents(&buffer, |_, _, b| {
+                            b.format == wl_shm::Format::Xrgb8888 && b.width == size.w && b.height == size.h && b.stride >= b.width * 4
+                        }),
+                        Ok(true)
+                    ),
+                };
+                let Some(s) = state.image_capture.session_mut(&session) else { return };
+                if !fits {
                     frame.failed(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints);
                     return;
                 }

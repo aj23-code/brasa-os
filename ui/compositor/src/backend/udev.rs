@@ -446,6 +446,10 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
             Err(err) => warn!("no dmabuf support: {err}"),
         }
     }
+    // Screen and window captures may use GPU buffers the GPU draws straight
+    // into (not on software GPUs, for the same reason).
+    let offer = (!software).then(|| crate::image_capture::dmabuf_offer(render_node.dev_id(), renderer.egl_context().dmabuf_render_formats().iter().copied())).flatten();
+    state.image_capture.set_dmabuf(offer);
 
     // Software GPUs (the plain VM card) get every frame in full: their buffer ages
     // are unreliable. BRASA_FULL_REDRAW=1 does the same on a real GPU, to rule

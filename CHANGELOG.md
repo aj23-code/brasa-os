@@ -5,6 +5,11 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Faster screen and window sharing, with the pointer in shared windows** (asked for by the user):
+  - GPU buffers (DMA-BUF): screen and window captures through the ext protocols now offer the drawing GPU's buffers (XRGB8888 and ARGB8888, in every layout the GPU can draw), so the compositor draws each frame straight into a buffer the portal passes on over PipeWire, instead of drawing offscreen, reading it back into memory and copying it. Shared memory stays as the fallback; `BRASA_CAPTURE_NO_DMABUF=1` turns GPU buffers off (`ui/compositor/src/image_capture.rs`, `ui/compositor/src/backend/udev.rs`).
+  - The pointer in shared windows: when the app asks for the cursor (Discord and browsers do), the pointer is drawn into a shared window while it's over it, and the window's picture updates as the pointer moves.
+  - Tried on Blaze and working (screen and window sharing, the pointer); whether Discord's streams took the GPU buffers or the shared-memory fallback wasn't checked.
+
 - **Screen and window sharing in Discord and other apps** (found on Blaze: sharing did nothing):
   - Screens: with two screens, Brasa's screen picker answered the portal with "Monitor: DP-1", but xdg-desktop-portal-wlr 0.9 wants back the whole line it offered ("Monitor: DP-1 <make and model>"), so it shared nothing. The picker now returns that line (`modules/desktop/brasa-session.nix`).
   - Windows: the compositor now offers the ext capture protocols (ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture; `ui/compositor/src/image_capture.rs`), which the portal needs to offer windows. A shared window is the app's own content and menus, without Brasa's title bar, updated when the app draws. The portal and grim (screenshots) now capture screens through these too, drawn as before.
