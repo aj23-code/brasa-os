@@ -38,12 +38,12 @@ impl Page {
         let c = &mut self.choices;
         match message {
             Message::Sounds(on) => c.sounds = on,
-            Message::Allowed(key, on) => c.apps.entry(key).or_default().allowed = on,
-            Message::Popups(key, on) => c.apps.entry(key).or_default().popups = on,
-            Message::Sound(key, on) => c.apps.entry(key).or_default().sound = on,
+            Message::Allowed(key, on) => c.apps.entry(key.clone()).or_insert_with(|| config::AppNotifications::default_for(&key)).allowed = on,
+            Message::Popups(key, on) => c.apps.entry(key.clone()).or_insert_with(|| config::AppNotifications::default_for(&key)).popups = on,
+            Message::Sound(key, on) => c.apps.entry(key.clone()).or_insert_with(|| config::AppNotifications::default_for(&key)).sound = on,
         }
-        // An app back to everything on needs no entry.
-        c.apps.retain(|_, a| *a != config::AppNotifications::default());
+        // An app back to how it starts needs no entry.
+        c.apps.retain(|key, a| *a != config::AppNotifications::default_for(key));
         self.problem = save(&self.choices).err();
     }
 

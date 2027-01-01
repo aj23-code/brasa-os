@@ -40,7 +40,7 @@
 //! [notifications.apps."org.mozilla.firefox"]   # by desktop-file id, or the app's name
 //! allowed = true                # false: its notifications are dropped
 //! popups = true                 # false: only in the Notifications menu
-//! sound = true
+//! sound = true                 # Brasa's sound; off to start with for apps that play their own (Discord, Slack, Steam, ...)
 //!
 //! [dock]
 //! pinned = ["firefox.desktop", "com.system76.CosmicFiles.desktop"]   # in order; leave out for Brasa's
@@ -298,7 +298,8 @@ pub fn minutes(time: &str) -> Option<u32> {
 pub struct Notifications {
     pub sounds: bool,
     /// By desktop-file id (without ".desktop"), or the app's name when it
-    /// doesn't give one. Apps not listed may do everything.
+    /// doesn't give one. Apps not listed get `AppNotifications::default_for`:
+    /// everything, except Brasa's sound for apps that play their own.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub apps: std::collections::BTreeMap<String, AppNotifications>,
 }
@@ -312,8 +313,41 @@ impl Default for Notifications {
 impl Notifications {
     /// What app `key` may do.
     pub fn app(&self, key: &str) -> AppNotifications {
-        self.apps.get(key).cloned().unwrap_or_default()
+        self.apps.get(key).cloned().unwrap_or_else(|| AppNotifications::default_for(key))
     }
+}
+
+/// Apps that play their own sound with each notification (chat apps, mostly):
+/// Brasa's sound on top of theirs doubled up. By desktop-file id or name,
+/// without case. They still get popups; their Brasa sound can be turned on in
+/// Settings.
+const OWN_SOUND: &[&str] = &[
+    "com.discordapp.Discord",
+    "discord",
+    "dev.vencord.Vesktop",
+    "vesktop",
+    "com.slack.Slack",
+    "slack",
+    "org.telegram.desktop",
+    "telegram-desktop",
+    "org.signal.Signal",
+    "signal-desktop",
+    "signal",
+    "im.riot.Riot",
+    "element-desktop",
+    "element",
+    "com.github.IsmaelMartinez.teams_for_linux",
+    "teams-for-linux",
+    "us.zoom.Zoom",
+    "zoom",
+    "com.valvesoftware.Steam",
+    "steam",
+];
+
+/// Whether app `key` plays its own notification sound.
+pub fn plays_own_sound(key: &str) -> bool {
+    let key = key.trim_end_matches(".desktop");
+    OWN_SOUND.iter().any(|k| k.eq_ignore_ascii_case(key))
 }
 
 /// What one app's notifications may do.
@@ -328,6 +362,14 @@ pub struct AppNotifications {
 impl Default for AppNotifications {
     fn default() -> Self {
         AppNotifications { allowed: true, popups: true, sound: true }
+    }
+}
+
+impl AppNotifications {
+    /// What app `key` may do until changed: everything, but no Brasa sound
+    /// for an app that plays its own (`plays_own_sound`).
+    pub fn default_for(key: &str) -> Self {
+        AppNotifications { sound: !plays_own_sound(key), ..AppNotifications::default() }
     }
 }
 
@@ -528,6 +570,11 @@ mod tests {
         assert!(!s.notifications.sounds);
         let chat = s.notifications.app("org.example.Chat");
         assert!(chat.allowed && !chat.popups && chat.sound);
+        // Apps that play their own sound get no Brasa sound until asked.
+        let d = Settings::default().notifications;
+        assert!(!d.app("com.discordapp.Discord").sound && d.app("com.discordapp.Discord").popups);
+        assert!(!d.app("Discord.desktop").sound);
+        assert!(d.app("org.gnome.Calendar").sound);
         assert_eq!(s.notifications.app("other"), AppNotifications::default());
         assert_eq!(Settings::parse(&s.to_toml()).unwrap(), s);
         assert!(!Settings::default().to_toml().contains("notifications"));

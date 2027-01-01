@@ -17,7 +17,9 @@
 //!
 //! Each notification plays a sound (`pw-play`, the sound theme's
 //! `message-new-instant`, or the sound the app names), except low-priority
-//! ones, ones the app asks to keep quiet, and while do not disturb is on.
+//! ones, ones the app asks to keep quiet, ones from apps that play their
+//! own sound (Discord, Slack, Steam, ...: `config::plays_own_sound`, until
+//! turned on for them in Settings), and while do not disturb is on.
 //! The `[notifications]` choices in the settings file turn sounds off, and
 //! per app (by desktop-file id, or name) turn off its notifications, its
 //! popups or its sound; they are read for each notification, so a change
