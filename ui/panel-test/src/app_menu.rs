@@ -104,6 +104,11 @@ fn pid_file() -> std::path::PathBuf {
 fn open_menu() -> Option<String> {
     let pid = std::fs::read_to_string(pid_file()).ok()?.trim().to_string();
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    // A menu that has exited but not been collected yet is not open.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    if stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])) {
+        return None;
+    }
     // The same program as this one, by the name the system gives it: the
     // wrapper's (".kindling-panel") when started by name, as the Super key
     // does, or "kindling-panel-" when started by path, as the bar does.

@@ -521,7 +521,11 @@ pub fn start<S: AsRef<std::ffi::OsStr>>(cmd: &str, args: &[S]) -> std::io::Resul
     } else {
         std::process::Command::new(cmd)
     };
-    command.args(args).spawn().map(|_| ())
+    let mut child = command.args(args).spawn()?;
+    // Collect it when it exits, so it doesn't stay behind as a zombie (which
+    // also made the app menu think it was still open).
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Where a program is: a path as given, else the first match on PATH.
