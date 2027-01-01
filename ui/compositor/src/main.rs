@@ -22,6 +22,7 @@ mod idle;
 mod input;
 mod render;
 mod screencopy;
+mod image_capture;
 mod window_preview;
 mod settings;
 mod shell;

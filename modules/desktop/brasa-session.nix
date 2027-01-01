@@ -33,17 +33,26 @@ let
   # brasa-polkit-agent asks for a password when an app needs admin rights.
   startup = [ "systemctl --user start brasa-session.target" "brasa-lockd" "brasa-polkit-agent" ] ++ cfg.compositor.startup;
   startArgs = lib.concatMapStringsSep " " (cmd: "--spawn ${lib.escapeShellArg cmd}") startup;
-  # Which screen to share, for xdg-desktop-portal-wlr: with one screen, that
-  # one (the app has already asked the person); with more, slurp dims every
-  # screen and the one clicked is shared (Escape shares nothing). The hovered
-  # screen is tinted in Kindling's ember accent fill, with no outline.
+  # What to share, for xdg-desktop-portal-wlr, which gives one line per
+  # choice ("Monitor: DP-1 <make and model>", "Window: <title> (<id>)") and
+  # shares the line that comes back. With one choice, that one (the app has
+  # already asked the person). Screens only: slurp dims every screen and the
+  # one clicked is shared; the hovered screen is tinted in Kindling's ember
+  # accent fill, with no outline. Windows: Brasa's share picker, a glass card
+  # listing them by title. Escape shares nothing.
   screenPicker = pkgs.writeShellScript "brasa-screen-picker" ''
-    screens=$(cat)
-    if [ "$(printf '%s\n' "$screens" | grep -c .)" -le 1 ]; then
-      printf '%s\n' "$screens"
+    choices=$(cat)
+    if [ "$(printf '%s\n' "$choices" | grep -c .)" -le 1 ]; then
+      printf '%s\n' "$choices"
       exit 0
     fi
-    exec ${pkgs.slurp}/bin/slurp -o -r -f 'Monitor: %o' -w 0 -b 00000066 -s E8590C59
+    if printf '%s\n' "$choices" | grep -q '^Window: '; then
+      printf '%s\n' "$choices" | ${brasaPkgs.brasa-ui}/bin/kindling-panel-test share-picker
+      exit 0
+    fi
+    # slurp gives the screen's name; the portal wants its whole line back.
+    name=$(${pkgs.slurp}/bin/slurp -o -r -f '%o' -w 0 -b 00000066 -s E8590C59) || exit 0
+    printf '%s\n' "$choices" | ${pkgs.gawk}/bin/awk -v n="$name" '$1 == "Monitor:" && $2 == n { print; exit }'
   '';
   # Print: a screenshot of an area (drag to pick; Escape cancels); Shift+Print
   # (`screen`): every screen. Saved in Pictures/Screenshots, copied to the

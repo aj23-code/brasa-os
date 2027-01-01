@@ -618,6 +618,24 @@ pub fn snapshot(renderer: &mut GlesRenderer, theme: &Theme, window: &Window, fra
     Some(texture)
 }
 
+/// A window's own content and its menus, for sharing the window: no title
+/// bar, shadow or rounded corners, its top left at the picture's corner, at
+/// `scale` picture pixels per logical pixel.
+pub fn capture_parts(renderer: &mut GlesRenderer, window: &Window, scale: f64) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    let mut parts = Vec::new();
+    let Some(toplevel) = window.toplevel() else { return parts };
+    let scale = Scale::from(scale);
+    let geo = window.geometry();
+    let render_loc = Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(scale);
+    let surface = toplevel.wl_surface();
+    for (popup, offset) in PopupManager::popups_for_surface(surface) {
+        let off = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(scale);
+        parts.extend(render_elements_from_surface_tree(renderer, popup.wl_surface(), render_loc + off, scale, 1.0, Kind::Unspecified));
+    }
+    parts.extend(render_elements_from_surface_tree(renderer, surface, render_loc, scale, 1.0, Kind::Unspecified));
+    parts
+}
+
 /// A window's pieces for the dock's preview of it: the whole frame (title
 /// bar, rounded corners, no shadow) with its top left at the corner of a
 /// `size` picture, at `scale` picture pixels per logical pixel.

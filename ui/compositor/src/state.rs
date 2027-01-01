@@ -134,6 +134,7 @@ pub struct Brasa {
     pub output_management: crate::output_management::OutputManagementState,
     /// Screen capture for screenshots and screen sharing (wlr-screencopy).
     pub screencopy: crate::screencopy::ScreencopyState,
+    pub image_capture: crate::image_capture::ImageCaptureState,
     /// The dock's live window pictures (Brasa's window-preview protocol).
     pub window_preview: crate::window_preview::WindowPreviewState,
     /// Where a window being dragged would snap to (drawn under it), if anywhere.
@@ -211,6 +212,7 @@ impl Brasa {
         let (settings, settings_watch) = crate::settings::load();
         let output_management = crate::output_management::OutputManagementState::new(&dh);
         let screencopy = crate::screencopy::ScreencopyState::new(&dh);
+        let image_capture = crate::image_capture::ImageCaptureState::new(&dh);
         let window_preview = crate::window_preview::WindowPreviewState::new(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
@@ -275,6 +277,7 @@ impl Brasa {
             power_keys,
             output_management,
             screencopy,
+            image_capture,
             window_preview,
             snap_preview: None,
             switcher: None,
@@ -473,6 +476,7 @@ impl CompositorHandler for Brasa {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
+                crate::image_capture::window_changed(self, &window);
             }
         }
 

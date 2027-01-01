@@ -84,7 +84,7 @@ struct Pending {
 }
 
 /// A screen's size in buffer pixels.
-fn buffer_size(output: &Output) -> Option<Size<i32, Buffer>> {
+pub(crate) fn buffer_size(output: &Output) -> Option<Size<i32, Buffer>> {
     output.current_mode().map(|m| Size::from((m.size.w, m.size.h)))
 }
 
@@ -168,7 +168,7 @@ pub fn after_render(state: &mut ScreencopyState, renderer: &mut GlesRenderer, ou
 
 /// Draw the scene into an offscreen buffer and read it back: XRGB rows, top
 /// first, and the size.
-fn draw(renderer: &mut GlesRenderer, output: &Output, elements: &[OutputElement], clear: [f32; 4], cursor: bool) -> Option<(Vec<u8>, Size<i32, Buffer>)> {
+pub(crate) fn draw(renderer: &mut GlesRenderer, output: &Output, elements: &[OutputElement], clear: [f32; 4], cursor: bool) -> Option<(Vec<u8>, Size<i32, Buffer>)> {
     let size = buffer_size(output)?;
     let transform = output.current_transform();
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -197,12 +197,12 @@ fn draw(renderer: &mut GlesRenderer, output: &Output, elements: &[OutputElement]
 /// Smithay draws offscreen buffers so they read back top row first (checked
 /// in the VM with grim); BRASA_CAPTURE_FLIP=1 turns captures upside down, for
 /// a driver that reads back the other way.
-fn flipped() -> bool {
+pub(crate) fn flipped() -> bool {
     std::env::var_os("BRASA_CAPTURE_FLIP").is_some()
 }
 
 /// Copy a region of a screen image into a client's shared-memory buffer.
-fn copy_into(buffer: &WlBuffer, image: &[u8], size: Size<i32, Buffer>, region: Rectangle<i32, Buffer>) -> Result<(), ()> {
+pub(crate) fn copy_into(buffer: &WlBuffer, image: &[u8], size: Size<i32, Buffer>, region: Rectangle<i32, Buffer>) -> Result<(), ()> {
     shm::with_buffer_contents_mut(buffer, |ptr, len, data| {
         if data.width != region.size.w || data.height != region.size.h || data.stride < data.width * 4 {
             return Err(());

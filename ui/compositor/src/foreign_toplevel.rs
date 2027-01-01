@@ -185,6 +185,8 @@ pub fn sync(state: &mut Brasa) {
         }
     }
     state.foreign_toplevels.entries = entries;
+    // The same list for capture tools (sharing one window).
+    crate::image_capture::sync(state, &windows);
 }
 
 impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for Brasa {

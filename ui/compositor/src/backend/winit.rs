@@ -69,7 +69,7 @@ fn render_frame(state: &mut Brasa) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, window_preview, snap_preview, switcher, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, image_capture, window_preview, snap_preview, switcher, .. } = state;
     let Backend::Winit(w) = backend else { return };
     let age = w.backend.buffer_age().unwrap_or(0);
     let clear = render::clear_color(theme);
@@ -103,6 +103,7 @@ fn render_frame(state: &mut Brasa) {
         drop(fb);
         if let Ok((damage, _)) = &result {
             crate::screencopy::after_render(screencopy, renderer, &output, &elements, clear, damage.is_some(), time);
+            crate::image_capture::after_render(image_capture, scene.space, renderer, &output, &elements, clear, damage.is_some(), time);
         }
         // The dock's window pictures, drawn with the same GPU.
         crate::window_preview::after_render(window_preview, renderer, theme);

@@ -790,7 +790,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
-    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, window_preview, snap_preview, switcher, .. } = state;
+    let Brasa { backend, space, theme, wallpaper, cursors, cursor_status, dnd_icon, blur_cache, lock, minimized, closing, screencopy, image_capture, window_preview, snap_preview, switcher, .. } = state;
     let Backend::Udev(u) = backend else { return };
     let Some(gpu) = &mut u.gpu else { return };
     let Some(surface) = gpu.outputs.get_mut(&crtc) else { return };
@@ -821,6 +821,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     // Apps capturing this screen get the same scene.
     if let Ok(frame) = &result {
         crate::screencopy::after_render(screencopy, &mut gpu.renderer, &output, &elements, clear, !frame.is_empty, time);
+        crate::image_capture::after_render(image_capture, scene.space, &mut gpu.renderer, &output, &elements, clear, !frame.is_empty, time);
     }
     // The dock's window pictures, drawn with the same GPU.
     crate::window_preview::after_render(window_preview, &mut gpu.renderer, theme);

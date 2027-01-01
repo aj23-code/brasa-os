@@ -67,6 +67,7 @@ const NOTES_SHOWN: usize = 3;
 
 mod app_menu;
 mod clipboard;
+mod share_picker;
 mod apps;
 mod hardware;
 mod popups;
@@ -354,6 +355,10 @@ fn main() -> Result<(), iced_layershell::Error> {
     // Clipboard history (Super+V), also its own program (clipboard.rs).
     if std::env::args().nth(1).as_deref() == Some("clipboard") {
         return clipboard::run(base_settings(), size_mode);
+    }
+    // Picking a window to share, for the screen-sharing portal (share_picker.rs).
+    if std::env::args().nth(1).as_deref() == Some("share-picker") {
+        return share_picker::run(base_settings(), size_mode);
     }
     let part = match std::env::args().nth(1).as_deref() {
         Some("bar") => Part::Bar,

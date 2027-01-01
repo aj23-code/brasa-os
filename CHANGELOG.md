@@ -5,6 +5,12 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Screen and window sharing in Discord and other apps** (found on Blaze: sharing did nothing):
+  - Screens: with two screens, Brasa's screen picker answered the portal with "Monitor: DP-1", but xdg-desktop-portal-wlr 0.9 wants back the whole line it offered ("Monitor: DP-1 <make and model>"), so it shared nothing. The picker now returns that line (`modules/desktop/brasa-session.nix`).
+  - Windows: the compositor now offers the ext capture protocols (ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture; `ui/compositor/src/image_capture.rs`), which the portal needs to offer windows. A shared window is the app's own content and menus, without Brasa's title bar, updated when the app draws. The portal and grim (screenshots) now capture screens through these too, drawn as before.
+  - Picking a window: a new share picker (`kindling-panel-test share-picker`, `ui/panel-test/src/share_picker.rs`), a glass card like the clipboard history listing windows by title: click one, or type to filter and press Enter; Escape shares nothing.
+  - Tried on Blaze and working (screens, windows and screenshots).
+
 - **Steam's notifications show while Steam is minimised or in the tray** (found on Blaze): Steam draws its own toasts as small X11 windows, which xwayland-satellite made popups of Steam's last focused window, so they showed only while that window was on screen, and were placed mostly below the screen's edge. `pkgs/xwayland-satellite-games.patch` now makes them (and any X11 window typed `_NET_WM_WINDOW_TYPE_NOTIFICATION`) windows of their own, with the app id `brasa-x11-notification`; the compositor (`ui/compositor/src/shell.rs`) puts them in the bottom-right corner of the main display's free area, whatever its resolution, on top of the windows, without a title bar, never focused, and leaves them out of the dock and Alt+Tab. Silencing them is Steam's own setting.
   - Tried on Blaze and working; satellite's window-role tests pass (25, one new).
 
