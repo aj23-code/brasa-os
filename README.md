@@ -14,7 +14,7 @@
 </p>
 
 > [!WARNING]
-> Brasa is in early development. It runs day to day on a real desktop PC (Blaze) as well as in a virtual machine, and installed PCs update from GitHub releases, but expect rough edges. The installer has so far been tried only in the virtual machine.
+> Brasa is in early development. It runs day to day on a real desktop PC (Blaze) as well as in a virtual machine, and installed PCs update from GitHub releases, but expect rough edges. The installer has installed it on a real PC as well as in the virtual machine.
 
 ## Editions
 

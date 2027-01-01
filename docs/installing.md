@@ -1,8 +1,10 @@
 # Installing and booting
 
-The Brasa installer is still only tested in a VM. Until it has run on real hardware, installing on a PC is manual.
+The usual way to install is the Brasa installer: download `brasa-installer.iso` from the [latest release](https://github.com/aj23-code/brasa-os/releases/latest), write it to a USB stick, boot the PC from it and follow the installer. It has installed Blaze on a real desktop PC (AMD) as well as in the VM.
 
-## Installing on the PC (manual, destructive)
+## Installing on the PC by hand (manual, destructive)
+
+For cases the installer doesn't cover.
 
 Not scripted on purpose: partitioning writes to a real disk, so you do it yourself, from the NixOS installer USB, and you choose the target disk.
 
