@@ -159,6 +159,99 @@ struct OutputSurface {
     /// The colour temperature its gamma table shows (night light); 0 when
     /// unknown (just set up, or back from another console).
     kelvin: u32,
+    /// Frame timing, summarised now and then (`FrameStats`).
+    stats: FrameStats,
+}
+
+/// Frame timing for one screen, for finding stutter: a debug switch, off
+/// unless the file `$XDG_RUNTIME_DIR/brasa/frame-stats` exists. Then each
+/// screen's timing is written to the log every few seconds. It can be switched
+/// on and off without logging out: `touch` the file, watch
+/// `journalctl -t brasa-compositor`, then remove it. While off, nothing is
+/// counted; the file is looked for once every few seconds.
+struct FrameStats {
+    /// The switch file existed when last looked for.
+    on: bool,
+    since: std::time::Instant,
+    /// Frames drawn and sent to the screen, and ones with nothing new.
+    drawn: u32,
+    empty: u32,
+    /// Time spent building and drawing frames on the CPU side.
+    work: Duration,
+    worst_work: Duration,
+    /// Frames the screen showed more than a refresh and a half after they were
+    /// sent: they missed a refresh (the GPU was late), which is a stutter.
+    late: u32,
+    worst_wait: Duration,
+    sent_at: Option<std::time::Instant>,
+}
+
+impl FrameStats {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    fn new() -> Self {
+        FrameStats { on: false, since: std::time::Instant::now(), drawn: 0, empty: 0, work: Duration::ZERO, worst_work: Duration::ZERO, late: 0, worst_wait: Duration::ZERO, sent_at: None }
+    }
+
+    fn rendered(&mut self, work: Duration, drawn: bool) {
+        if !self.on {
+            return;
+        }
+        if drawn {
+            self.drawn += 1;
+        } else {
+            self.empty += 1;
+        }
+        self.work += work;
+        self.worst_work = self.worst_work.max(work);
+    }
+
+    /// The screen showed the frame sent at `sent_at`.
+    fn shown(&mut self, refresh: Duration) {
+        let Some(sent) = self.sent_at.take() else { return };
+        if !self.on {
+            return;
+        }
+        let wait = sent.elapsed();
+        self.worst_wait = self.worst_wait.max(wait);
+        if wait > refresh * 3 / 2 {
+            self.late += 1;
+        }
+    }
+
+    /// Every few seconds: log what was counted, if switched on, and look for
+    /// the switch file again.
+    fn report(&mut self, name: &str, refresh: Duration) {
+        if self.since.elapsed() < Self::EVERY {
+            return;
+        }
+        if self.on && self.drawn + self.empty > 0 {
+            let frames = self.drawn + self.empty;
+            let ms = |d: Duration| (d.as_secs_f64() * 10_000.0).round() / 10.0;
+            info!(
+                output = name,
+                secs = self.since.elapsed().as_secs(),
+                drawn = self.drawn,
+                empty = self.empty,
+                late = self.late,
+                avg_work_ms = ms(self.work / frames),
+                worst_work_ms = ms(self.worst_work),
+                worst_wait_ms = ms(self.worst_wait),
+                budget_ms = ms(refresh),
+                "frame stats"
+            );
+        }
+        let sent_at = self.sent_at;
+        *self = FrameStats::new();
+        self.sent_at = sent_at;
+        self.on = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("brasa/frame-stats").exists());
+    }
+}
+
+/// How long one refresh of `output` lasts.
+fn refresh_period(output: &Output) -> Duration {
+    let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);
+    Duration::from_micros(1_000_000_000 / refresh as u64)
 }
 
 /// Where an output is in its draw cycle.
@@ -327,7 +420,15 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
     let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), FORMATS.iter().copied(), render_formats);
 
     let token = state.loop_handle.insert_source(notifier, move |event, _meta, state| match event {
-        DrmEvent::VBlank(crtc) => frame_done(state, crtc),
+        DrmEvent::VBlank(crtc) => {
+            if let Backend::Udev(u) = &mut state.backend {
+                if let Some(s) = u.gpu.as_mut().and_then(|g| g.outputs.get_mut(&crtc)) {
+                    let refresh = refresh_period(&s.output);
+                    s.stats.shown(refresh);
+                }
+            }
+            frame_done(state, crtc)
+        }
         DrmEvent::Error(err) => error!("display error: {err:?}"),
     })?;
 
@@ -476,7 +577,7 @@ fn enable(state: &mut Brasa, mut head: Head, mode: Option<DrmMode>, scale: Optio
                 drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
             }
             info!(output = head.name, id = head.id(), size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
-            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false, kelvin: 0 });
+            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false, kelvin: 0, stats: FrameStats::new() });
         }
         Err(err) => {
             warn!(output = head.name, "could not set up the screen: {err}");
@@ -685,6 +786,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
         set_redraw(state, crtc, Redraw::Idle);
         return;
     }
+    let work_started = std::time::Instant::now();
     render::prepare(state, &output);
     let time = state.clock.now().into();
     let pointer = state.pointer.current_location();
@@ -727,9 +829,17 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     if took > Duration::from_millis(50) {
         warn!(output = surface.head.name, ?took, "slow frame");
     }
+    let drawn = matches!(&result, Ok(f) if !f.is_empty);
+    if surface.stats.on {
+        surface.stats.rendered(work_started.elapsed(), drawn);
+    }
+    surface.stats.report(&surface.head.name, refresh_period(&output));
     let next = match result {
         Ok(frame) if !frame.is_empty => match surface.drm.queue_frame(()) {
-            Ok(()) => Redraw::Waiting { again: false },
+            Ok(()) => {
+                surface.stats.sent_at = Some(std::time::Instant::now());
+                Redraw::Waiting { again: false }
+            }
             Err(err) => {
                 warn!("could not show the frame: {err}");
                 Redraw::Idle
@@ -739,8 +849,7 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
             // Nothing changed on screen. Wait about one refresh before drawing
             // again, so an app that redraws without changing anything doesn't
             // spin the CPU.
-            let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);
-            let delay = Duration::from_micros(1_000_000_000 / refresh as u64);
+            let delay = refresh_period(&output);
             state.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
                 frame_done(state, crtc);
                 TimeoutAction::Drop
