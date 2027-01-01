@@ -62,7 +62,16 @@ pub struct WindowData {
     pub anim: Option<crate::anim::WindowAnim>,
     /// The window's shadow, kept so the damage tracker sees the same element.
     pub shadow: Option<(crate::render::ShadowKey, smithay::backend::renderer::gles::element::PixelShaderElement)>,
+    /// When a window not yet shown committed its first picture: it is shown
+    /// on its next one (see `FIRST_FRAME_WAIT`).
+    pub first_buffer: Option<std::time::Instant>,
 }
+
+/// How long a new window may wait for its second picture before it is shown
+/// anyway. Chromium-based apps (Steam, Discord, Claude) commit a black first
+/// frame, which flashed whenever one opened or came back from the tray; apps
+/// that draw only once are shown after this.
+const FIRST_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl WindowData {
     pub fn with<T>(window: &Window, f: impl FnOnce(&mut WindowData) -> T) -> T {
@@ -238,6 +247,19 @@ fn read_ssd(window: &Window) -> bool {
         .unwrap_or(false)
 }
 
+/// Put a new window on screen, now it has a picture worth showing.
+fn show_new_window(state: &mut Brasa, window: &Window) {
+    WindowData::with(window, |d| {
+        d.ssd = read_ssd(window);
+        d.title_dirty = true;
+    });
+    place_window(state, window);
+    if !is_fullscreen(window) {
+        animate(state, window, crate::anim::Kind::Open);
+    }
+    focus_window(state, window, SERIAL_COUNTER.next_serial());
+}
+
 pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
     // A toplevel that has not been shown yet.
     if let Some(idx) = state.unmapped.iter().position(|w| w.toplevel().map(|t| t.wl_surface() == surface).unwrap_or(false)) {
@@ -257,18 +279,33 @@ pub fn handle_commit(state: &mut Brasa, surface: &WlSurface) {
                 .unwrap_or(false)
         });
         tracing::debug!(has_buffer, "new window committed");
-        if has_buffer {
-            tracing::debug!("new window shown");
-            state.unmapped.remove(idx);
-            WindowData::with(&window, |d| {
-                d.ssd = read_ssd(&window);
-                d.title_dirty = true;
-            });
-            place_window(state, &window);
-            if !is_fullscreen(&window) {
-                animate(state, &window, crate::anim::Kind::Open);
+        if !has_buffer {
+            return;
+        }
+        let first = WindowData::with(&window, |d| d.first_buffer);
+        match first {
+            // Its first picture: wait for the next one, or the time limit.
+            None => {
+                let now = std::time::Instant::now();
+                WindowData::with(&window, |d| d.first_buffer = Some(now));
+                use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+                let waiting = window.clone();
+                let _ = state.loop_handle.insert_source(Timer::from_duration(FIRST_FRAME_WAIT), move |_, _, state| {
+                    if let Some(idx) = state.unmapped.iter().position(|w| w == &waiting) {
+                        tracing::debug!("new window shown after the wait");
+                        state.unmapped.remove(idx);
+                        show_new_window(state, &waiting);
+                    }
+                    TimeoutAction::Drop
+                });
+                // Draw, so it gets the frame callback it needs for its next picture.
+                state.queue_redraw_all();
             }
-            focus_window(state, &window, SERIAL_COUNTER.next_serial());
+            Some(at) => {
+                tracing::debug!(waited_ms = at.elapsed().as_millis() as u64, "new window shown on its second picture");
+                state.unmapped.remove(idx);
+                show_new_window(state, &window);
+            }
         }
         return;
     }
