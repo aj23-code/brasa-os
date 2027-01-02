@@ -5,6 +5,8 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **Plan:** Brasa's own game launcher (planned for Spark) will list Battle.net games too, run through Proton without Steam (decided with the user; `docs/direction.md`).
+
 - **GE-Proton and Protontricks on Blaze** (asked for by the user): GE-Proton (the community Proton, with extra fixes such as video codecs) appears in each game's Compatibility menu beside Steam's Proton, installed and updated with the system (`programs.steam.extraCompatPackages`); Protontricks installs Windows components into a game's prefix when one needs it. The entry is one "GE-Proton" that follows the version nixpkgs packages (GE-Proton11-15 now), so games set to it move to new GE releases with the system.
   - Tried on Blaze and working (GE-Proton in Steam's Compatibility list; Protontricks opens).
 
