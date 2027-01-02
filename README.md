@@ -23,7 +23,7 @@ One OS, one installer: pick an edition when you install, or switch later.
 | Edition | For | What it adds |
 |---|---|---|
 | **Blaze** | Gaming and everyday use | Steam, Proton, Gamescope, GameMode, MangoHud, VRR, ntsync, Xbox adapter, GPU control (LACT) |
-| **Forge** | Development | Developer tools |
+| **Forge** | Development | Zed editor; Rust, Python, JavaScript/TypeScript, C/C++ and Go with their language servers; Podman (with `docker`); Git, GitHub CLI and delta |
 | **Spark** | Handheld gaming PCs such as the ROG Ally and ROG Ally X *(later)* | A controller-first game mode |
 
 All editions share the same desktop. Blaze and Forge can both be on one PC.

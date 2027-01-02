@@ -12,7 +12,7 @@
 #                                  into it; BRASA_ISO=installer boots the normal ISO instead, and
 #                                  BRASA_ISO=installer-test-encrypted installs with encryption (passphrase brasa-test-pass). "fresh" wipes the test disk
 #                                  first. The disk lives in the Podman volume brasa-vm-disks (podman volume rm to remove).
-# Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop) or blaze
+# Env:   BRASA_VM_HOST             which configuration to boot: desktop (default, the plain desktop), blaze or forge
 #        BRASA_VNC_PORT            host port for VNC (default 5900, localhost only)
 #        BRASA_VM_KERNEL_PARAMS    extra kernel command line for this boot, e.g. plymouth.debug=stream:/dev/ttyS0
 #        BRASA_VM_SCREENS          1 (default) or 2: a second screen (with a GPU only), shown on VNC port +1 (5901)

@@ -23,6 +23,7 @@
           ./ui
           ./hosts/desktop
           ./hosts/blaze
+          ./hosts/forge
         ];
       };
 
@@ -71,6 +72,7 @@
         # The plain desktop (test VM) and the machines built on it.
         desktop = mkHost "desktop";
         blaze = mkHost "blaze";
+        forge = mkHost "forge";
 
         # The installer ISO, and a test variant that installs by itself onto the
         # test VM's disk (serial brasa-test-disk) and nowhere else.

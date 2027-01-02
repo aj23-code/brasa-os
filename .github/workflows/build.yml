@@ -1,7 +1,7 @@
 # Brasa's builds and releases.
 #
-#   Every push and pull request: Brasa's tests, and Blaze, the plain desktop
-#   (Forge's base) and the installer ISO build.
+#   Every push and pull request: Brasa's tests, and Blaze, Forge, the plain
+#   desktop and the installer ISO build.
 #   Every push to main: the same, then a release, so changes to Brasa's own
 #   code reach installed PCs. Pushes that only change text are skipped.
 #   Mondays: NixOS's latest packages (security fixes) are tried first; only
@@ -96,6 +96,8 @@ jobs:
             attr: nixosConfigurations.blaze.config.system.build.toplevel
           - name: desktop
             attr: nixosConfigurations.desktop.config.system.build.toplevel
+          - name: forge
+            attr: nixosConfigurations.forge.config.system.build.toplevel
           - name: installer
             attr: nixosConfigurations.installer.config.system.build.isoImage
     name: build (${{ matrix.name }})
