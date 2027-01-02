@@ -16,7 +16,8 @@
 # Binary cache: every build pushes what it compiled (Brasa's own programs;
 # the rest is already on NixOS's cache, which Cachix skips) to the
 # brasa-os Cachix cache, so PCs download them when they update
-# (modules/binary-cache.nix). Needs the CACHIX_AUTH_TOKEN secret; pull
+# (modules/binary-cache.nix). The ISO, debug symbols and source bundles are
+# left out (pushFilter). Needs the CACHIX_AUTH_TOKEN secret; pull
 # requests only read from it.
 name: Build
 
@@ -117,6 +118,11 @@ jobs:
           name: brasa-os
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           skipPush: ${{ github.event_name == 'pull_request' }}
+          # Not what PCs download: the installer ISO (1.9 GB, a release
+          # file) and its disk image, debug symbols, and source bundles only
+          # needed to compile. The free plan's 5 GB drops the oldest first,
+          # so these would push out the programs.
+          pushFilter: '(\.iso$|-squashfs|-debug$|cargo-vendor-dir|-vendor$|-source$)'
       - name: Build ${{ matrix.name }}
         run: nix build ".#${{ matrix.attr }}" --print-build-logs --out-link result
       - name: Keep the ISO
@@ -198,7 +204,17 @@ jobs:
               echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$prev...$tag"
             fi
           } > notes.md
-          gh release create "$tag" brasa-installer.iso \
-            --target "$(git rev-parse HEAD)" \
-            --title "Brasa $tag" \
-            --notes-file notes.md
+          # GitHub's API sometimes fails a release mid-upload (a 403 or 500
+          # with nothing wrong here): try three times. A failed try can leave
+          # the tag behind, on the same commit, which the next try reuses.
+          for try in 1 2 3; do
+            if gh release create "$tag" brasa-installer.iso \
+              --target "$(git rev-parse HEAD)" \
+              --title "Brasa $tag" \
+              --notes-file notes.md; then
+              exit 0
+            fi
+            echo "Release try $try failed; waiting before the next."
+            sleep 60
+          done
+          exit 1

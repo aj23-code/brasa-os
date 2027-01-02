@@ -6,7 +6,8 @@ layout or workflow updates the README and gets an entry here.
 ## Unreleased - restart on NixOS
 
 - **Binary cache** (asked for by the user; Cachix chosen with the user): CI now pushes what it builds to the `brasa-os` Cachix cache (`.github/workflows/build.yml`, `cachix/cachix-action`), and installed PCs and the installer ISO read from it (`modules/binary-cache.nix`). Updates and new installs download Brasa's own programs (the shell and compositor, the patched xwayland-satellite, COSMIC Store) instead of compiling them, so they're much faster and need no build tools on the PC.
-  - Cache created on Cachix (`brasa-os`, public) and its token added as the `CACHIX_AUTH_TOKEN` secret; fills with the next release.
+  - Cache created on Cachix (`brasa-os`, public) and its token added as the `CACHIX_AUTH_TOKEN` secret; filled by release 2027.01.02.3. That first push also uploaded the 1.9 GB installer ISO (2.4 GB in all); CI now leaves out the ISO, its disk image, debug symbols and source bundles (`pushFilter`).
+- Releases retry: GitHub's API failed two releases in a row mid-upload (a 403, then a 500) with nothing wrong on Brasa's side, and the release had to be re-run by hand; the release step now tries three times, a minute apart.
 
 - Plan: HDR is deferred (decided with the user): it's the biggest piece left (HDR output with SDR apps mapped in, the colour-management protocol Smithay 0.7 lacks, Proton's Wayland mode for games), and Blaze's HDR400 screens gain little from it. Tearing for games that ask is now lowest priority and left for now (decided with the user): it needs async page flips in Smithay, the tearing-control protocol and forwarding through xwayland-satellite, for a few milliseconds above the refresh rate that VRR already covers below it (`docs/replacing-plasma.md`).
 
