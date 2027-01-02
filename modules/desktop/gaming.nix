@@ -76,6 +76,13 @@ in
     programs.steam = {
       enable = true;
       remotePlay.openFirewall = true;
+      # GE-Proton, the community Proton with extra fixes (notably video
+      # codecs, for cutscenes stock Proton can't play): in each game's
+      # Compatibility menu beside Steam's own, updated with the system.
+      extraCompatPackages = [ pkgs.proton-ge-bin ];
+      # Protontricks: installs Windows components (runtimes, fonts) into a
+      # game's Proton prefix when a game or mod needs one.
+      protontricks.enable = true;
       # Not NixOS's Steam session (programs.steam.gamescopeSession): game
       # mode (above) is Brasa's.
     };

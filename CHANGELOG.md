@@ -5,6 +5,9 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **GE-Proton and Protontricks on Blaze** (asked for by the user): GE-Proton (the community Proton, with extra fixes such as video codecs) appears in each game's Compatibility menu beside Steam's Proton, installed and updated with the system (`programs.steam.extraCompatPackages`); Protontricks installs Windows components into a game's prefix when one needs it. The entry is one "GE-Proton" that follows the version nixpkgs packages (GE-Proton11-15 now), so games set to it move to new GE releases with the system.
+  - Tried on Blaze and working (GE-Proton in Steam's Compatibility list; Protontricks opens).
+
 - **NVIDIA and Intel support** (asked for by the user: the planned Forge PC has an Intel processor and an RTX 3080 Ti):
   - `nixosModules.nvidia` (`modules/hardware/nvidia.nix`): NVIDIA's open kernel driver (GTX 16 / RTX 20 series and newer), kernel modesetting and the framebuffer, the driver loaded early so the boot animation shows, video memory kept across sleep, hardware video decoding (nvidia-vaapi-driver), on the long-term kernel the driver is built for (it overrides the newest kernel the AMD module picks). `nixosModules.intel`: Intel microcode and Intel video decoding.
   - The installer no longer turns NVIDIA down: it reads the processor's maker and writes the matching modules (AMD, Intel, NVIDIA) into the new PC's flake, with a test for an Intel + NVIDIA PC. A new installer ISO is needed for it.
