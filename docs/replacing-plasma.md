@@ -85,9 +85,15 @@ So:
   full-screen) windows, as on KDE or GNOME. Done: full-screen windows are scanned out
   directly when they can be, and variable refresh rate turns on while a full-screen
   window is on top (screens that can switch it without a modeset; `BRASA_VRR=off`
-  turns it off). Still to do: tearing for games that ask (wp-tearing-control and async
-  page flips, which Smithay 0.7 lacks), and HDR (needs the Wayland colour-management
-  protocol in Smithay). Gamescope stays available as an optional wrapper for one game
+  turns it off). Deferred (decided with the user 2027-01-02): HDR. It needs the
+  compositor to output HDR with SDR apps mapped in, the Wayland colour-management
+  protocol (not in Smithay 0.7), and Proton's Wayland mode for games (X11 has no HDR);
+  Blaze's screens are HDR400, where it gains little. Revisit with better screens or once
+  Smithay has colour management. Lowest priority, left for now (decided with the user 2027-01-02): tearing
+  for games that ask. It needs async page flips (a Smithay patch), the wp-tearing-control
+  protocol, and xwayland-satellite forwarding it for X11 games, and with VRR on (Blaze's
+  screens) it only helps above the screen's refresh rate; worth revisiting if Smithay
+  gains it upstream. Gamescope stays available as an optional wrapper for one game
   (FSR, a frame cap).
 - **Game mode (Spark; not Blaze, decided 2026-12-17: Blaze is a desktop for gaming and every day):** a Gamescope
   session owns the screen (like SteamOS) and runs Brasa's own launcher full screen.

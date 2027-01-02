@@ -8,6 +8,7 @@
 { ... }:
 {
   imports = [
+    ../binary-cache.nix
     ./base.nix
     ./boot.nix
     ./brasa-session.nix

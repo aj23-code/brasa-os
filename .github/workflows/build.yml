@@ -11,8 +11,13 @@
 #
 # Releases are tagged by date (2026.12.26, then 2026.12.26.2 the same day)
 # and carry brasa-installer.iso, which the README links through
-# releases/latest/download/. No binary cache yet: PCs compile Brasa's own
-# programs themselves when they update.
+# releases/latest/download/.
+#
+# Binary cache: every build pushes what it compiled (Brasa's own programs;
+# the rest is already on NixOS's cache, which Cachix skips) to the
+# brasa-os Cachix cache, so PCs download them when they update
+# (modules/binary-cache.nix). Needs the CACHIX_AUTH_TOKEN secret; pull
+# requests only read from it.
 name: Build
 
 on:
@@ -107,6 +112,11 @@ jobs:
         with:
           name: flake-lock
       - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: brasa-os
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.event_name == 'pull_request' }}
       - name: Build ${{ matrix.name }}
         run: nix build ".#${{ matrix.attr }}" --print-build-logs --out-link result
       - name: Keep the ISO

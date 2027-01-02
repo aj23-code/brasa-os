@@ -75,7 +75,9 @@ Brasa targets AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel gra
 
 Each release's notes list its changes: one line per commit since the previous release (a weekly NixOS update shows as "Weekly NixOS update: latest packages and security fixes"), which Settings > Updates also shows. Releases are tagged by date (`2026.12.26`, then `2026.12.26.2` the same day) and carry `brasa-installer.iso` under that fixed name, so the README's `releases/latest/download/brasa-installer.iso` link always points at the newest. Releases aren't marked pre-release: that link skips pre-releases. The ISO must stay under GitHub's 2 GiB file limit; the build checks.
 
-There is no binary cache yet (decided 2026-12-26): CI compiles Brasa's own programs on each runner, and installs and updates compile them on the PC. A cache (Cachix, or a self-hosted Attic) can come later. ### How installed PCs follow releases
+Binary cache (Cachix, decided with the user 2027-01-02): every CI build pushes what it compiled to the `brasa-os` cache on Cachix (`cachix/cachix-action`, with the `CACHIX_AUTH_TOKEN` repository secret; pull requests only read). Cachix skips what NixOS's own cache already has, so it holds Brasa's own programs: the shell and compositor (`brasa-ui`), the patched xwayland-satellite and COSMIC Store, themes and wallpapers. Installed PCs and the installer ISO use it through `modules/binary-cache.nix` (`extra-substituters` and the cache's public key), so installs and updates download them instead of compiling. What the cache doesn't have (a local change, `--override-input` to a checkout, or a release older than what Cachix keeps on the free plan's 5 GB) is still built on the PC.
+
+### How installed PCs follow releases
 
 An installed PC's `/etc/brasa` is its own small flake, written by the installer:
 

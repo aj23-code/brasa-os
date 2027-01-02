@@ -6,7 +6,8 @@ let
   brasaGrubTheme = pkgs.callPackage ../../pkgs/grub-theme-brasa.nix { };
 in
 {
-  imports = [ "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix" ];
+  # The binary cache too, so a new install downloads Brasa's programs.
+  imports = [ "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix" ../../modules/binary-cache.nix ];
 
   networking.hostName = "brasa-installer";
   # The latest kernel, as on Blaze: the newest AMD graphics need it for a display,

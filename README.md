@@ -49,7 +49,7 @@ Each release is built and tested on GitHub (every change to Brasa, and NixOS's s
 
 **[Download brasa-installer.iso](https://github.com/aj23-code/brasa-os/releases/latest/download/brasa-installer.iso)**
 
-Write it to a USB stick, boot from it and follow the installer. New to NixOS? Read [Using Brasa](docs/using.md) first. It downloads the system as it installs, so you'll need an internet connection, and it compiles Brasa's own programs on the PC, so the first install takes a while. Blaze takes about 10 GB.
+Write it to a USB stick, boot from it and follow the installer. New to NixOS? Read [Using Brasa](docs/using.md) first. It downloads the system as it installs, so you'll need an internet connection. Brasa's own programs come prebuilt from its binary cache, so it doesn't compile them on the PC. Blaze takes about 10 GB.
 
 **Hardware:** AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics aren't supported yet.
 
