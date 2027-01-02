@@ -103,6 +103,11 @@ pub struct Brasa {
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Explicit sync (linux-drm-syncobj): apps say when a buffer is drawn
+    /// and learn when Brasa is done with it. NVIDIA's driver relies on it;
+    /// Mesa and Xwayland use it when offered. None until a GPU that
+    /// supports it is set up.
+    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Brasa>,
     pub data_device_state: DataDeviceState,
@@ -254,6 +259,7 @@ impl Brasa {
             shm_state,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            syncobj_state: None,
             output_manager_state,
             seat_state,
             data_device_state,
@@ -443,17 +449,33 @@ impl CompositorHandler for Brasa {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         // Hold back a commit whose GPU buffer is still being drawn, until the
-        // buffer is ready; otherwise half-drawn frames reach the screen.
+        // buffer is ready; otherwise half-drawn frames reach the screen. With
+        // explicit sync the app names the point that says "drawn" (its
+        // acquire point); otherwise the buffer's own fence says so.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
-            let dmabuf = with_states(surface, |data| {
-                data.cached_state.get::<SurfaceAttributes>().pending().buffer.as_ref().and_then(|b| match b {
+            let (dmabuf, acquire) = with_states(surface, |data| {
+                let acquire = data.cached_state.get::<smithay::wayland::drm_syncobj::DrmSyncobjCachedState>().pending().acquire_point.clone();
+                let dmabuf = data.cached_state.get::<SurfaceAttributes>().pending().buffer.as_ref().and_then(|b| match b {
                     BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).cloned().ok(),
                     _ => None,
-                })
+                });
+                (dmabuf, acquire)
             });
             let Some(dmabuf) = dmabuf else { return };
-            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
             let Some(client) = surface.client() else { return };
+            if let Some(Ok((blocker, source))) = acquire.map(|a| a.generate_blocker()) {
+                let client = client.clone();
+                let added = state.loop_handle.insert_source(source, move |_, _, state| {
+                    let dh = state.display_handle.clone();
+                    state.client_compositor_state(&client).blocker_cleared(state, &dh);
+                    Ok(())
+                });
+                if added.is_ok() {
+                    add_blocker(surface, blocker);
+                    return;
+                }
+            }
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
             let added = state.loop_handle.insert_source(source, move |_, _, state| {
                 let dh = state.display_handle.clone();
                 state.client_compositor_state(&client).blocker_cleared(state, &dh);
@@ -913,6 +935,13 @@ impl Brasa {
 delegate_compositor!(Brasa);
 delegate_shm!(Brasa);
 delegate_dmabuf!(Brasa);
+
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for Brasa {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.syncobj_state.as_mut()
+    }
+}
+smithay::delegate_drm_syncobj!(Brasa);
 delegate_xdg_shell!(Brasa);
 delegate_xdg_decoration!(Brasa);
 delegate_layer_shell!(Brasa);

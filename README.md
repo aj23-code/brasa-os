@@ -51,7 +51,7 @@ Each release is built and tested on GitHub (every change to Brasa, and NixOS's s
 
 Write it to a USB stick, boot from it and follow the installer. New to NixOS? Read [Using Brasa](docs/using.md) first. It downloads the system as it installs, so you'll need an internet connection. Brasa's own programs come prebuilt from its binary cache, so it doesn't compile them on the PC. Blaze takes about 10 GB.
 
-**Hardware:** AMD Ryzen processors and AMD Radeon graphics. NVIDIA and Intel graphics aren't supported yet.
+**Hardware:** AMD Ryzen and Intel Core processors; AMD Radeon graphics (tried day to day) and NVIDIA GeForce GTX 16 / RTX 20 series and newer (built, not yet tried on a real PC). The installer picks the drivers for what it finds. Not yet: older NVIDIA cards, and laptops with both Intel and NVIDIA graphics.
 
 ## Documentation
 

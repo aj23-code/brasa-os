@@ -51,6 +51,8 @@
         modules = [ ./modules/desktop ] ++ modules;
       };
       nixosModules.amd = ./modules/hardware/amd.nix;
+      nixosModules.intel = ./modules/hardware/intel.nix;
+      nixosModules.nvidia = ./modules/hardware/nvidia.nix;
 
       # What ./cargo.sh builds the ui/ workspace with: the Rust toolchain plus the
       # system libraries the compositor links (udev, libinput, libseat, GBM, DRM).
@@ -73,6 +75,11 @@
         desktop = mkHost "desktop";
         blaze = mkHost "blaze";
         forge = mkHost "forge";
+        # Forge on an Intel processor with an NVIDIA card (the planned Forge
+        # PC): built in CI so the NVIDIA driver is checked and cached.
+        forge-nvidia = (mkHost "forge").extendModules {
+          modules = [ ./modules/hardware/intel.nix ./modules/hardware/nvidia.nix ];
+        };
 
         # The installer ISO, and a test variant that installs by itself onto the
         # test VM's disk (serial brasa-test-disk) and nowhere else.

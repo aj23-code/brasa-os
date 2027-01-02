@@ -104,16 +104,15 @@ in
     services.lact.enable = true;
     hardware.amdgpu.overdrive.enable = true;
 
-    # The only unfree packages allowed: Steam, and the Xbox wireless
-    # adapter's firmware (Microsoft's; xone can't drive the adapter without it).
-    nixpkgs.config.allowUnfreePredicate = pkg:
-      builtins.elem (lib.getName pkg) [
-        "xone-dongle-firmware"
-        "steam"
-        "steam-original"
-        "steam-unwrapped"
-        "steam-run"
-      ];
+    # Unfree: Steam, and the Xbox wireless adapter's firmware (Microsoft's;
+    # xone can't drive the adapter without it).
+    brasa.unfreePackages = [
+      "xone-dongle-firmware"
+      "steam"
+      "steam-original"
+      "steam-unwrapped"
+      "steam-run"
+    ];
 
     environment.systemPackages = with pkgs; [
       mangohud

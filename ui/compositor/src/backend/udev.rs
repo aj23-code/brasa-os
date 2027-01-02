@@ -454,6 +454,7 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let node = DrmNode::from_file(&fd)?;
     let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+    let gpu_fd = fd.clone();
     let gbm = GbmDevice::new(fd)?;
 
     let display = unsafe { EGLDisplay::new(gbm.clone())? };
@@ -505,6 +506,16 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
                 state.dmabuf_global = Some(state.dmabuf_state.create_global_with_default_feedback::<Brasa>(&state.display_handle, &feedback));
             }
             Err(err) => warn!("no dmabuf support: {err}"),
+        }
+    }
+    // Explicit sync, where the GPU's driver can wait on sync points (not on
+    // software GPUs: their buffers aren't GPU buffers). BRASA_NO_SYNCOBJ=1
+    // leaves it out, to rule it out when frames look wrong.
+    if !software && std::env::var_os("BRASA_NO_SYNCOBJ").is_none() && state.syncobj_state.is_none() {
+        let fd = gpu_fd.clone();
+        if smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&fd) {
+            state.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<Brasa>(&state.display_handle, fd));
+            info!("explicit sync on");
         }
     }
     // Screen and window captures may use GPU buffers the GPU draws straight

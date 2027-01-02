@@ -98,6 +98,8 @@ jobs:
             attr: nixosConfigurations.desktop.config.system.build.toplevel
           - name: forge
             attr: nixosConfigurations.forge.config.system.build.toplevel
+          - name: forge-nvidia
+            attr: nixosConfigurations.forge-nvidia.config.system.build.toplevel
           - name: installer
             attr: nixosConfigurations.installer.config.system.build.isoImage
     name: build (${{ matrix.name }})

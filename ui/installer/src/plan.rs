@@ -2,7 +2,7 @@
 //! commands to run, in order, and a plain-language summary for the Review step.
 //! Pure: nothing here touches a disk, so every plan can be tested.
 
-use crate::probe::{human, Disk, FreeSpace, Gpu, Partition, GIB};
+use crate::probe::{human, CpuMaker, Disk, FreeSpace, Gpu, Partition, GIB};
 
 /// Where the Brasa source sits on the installer ISO (used by the automated
 /// VM tests, which install the ISO's own Brasa rather than a release).
@@ -63,6 +63,7 @@ pub struct Choices {
     pub locale: String,
     pub keyboard: String,
     pub gpus: Vec<Gpu>,
+    pub cpu_maker: CpuMaker,
     /// Joined a Wi-Fi network in the installer: copy it to the new system.
     pub wifi: bool,
     pub source: Source,
@@ -175,8 +176,15 @@ fn pc_flake(c: &Choices) -> String {
         Source::Local => "path:./source".to_string(),
     };
     let mut modules = vec!["./configuration.nix", "./hardware.nix"];
-    if c.gpus.contains(&Gpu::Amd) {
+    // Drivers and microcode for what the installer found: a module per maker.
+    if c.gpus.contains(&Gpu::Amd) || c.cpu_maker == CpuMaker::Amd {
         modules.push("brasa.nixosModules.amd");
+    }
+    if c.gpus.contains(&Gpu::Intel) || c.cpu_maker == CpuMaker::Intel {
+        modules.push("brasa.nixosModules.intel");
+    }
+    if c.gpus.contains(&Gpu::Nvidia) {
+        modules.push("brasa.nixosModules.nvidia");
     }
     let mut s = String::from("# This PC's Brasa, written by the Brasa installer.\n");
     match c.source {
@@ -413,6 +421,25 @@ mod tests {
         Partition { path: format!("/dev/vda{n}"), number: n, start, size, fstype: fstype.into(), label: String::new(), type_name: type_name.into() }
     }
 
+    #[test]
+    fn drivers_follow_the_hardware() {
+        // An Intel processor with an NVIDIA card: Intel microcode and NVIDIA's
+        // driver, nothing from AMD.
+        let mut c = choices(Target::Erase { disk: disk(vec![]) });
+        c.gpus = vec![Gpu::Nvidia];
+        c.cpu_maker = CpuMaker::Intel;
+        let flake = pc_flake(&c);
+        assert!(flake.contains("brasa.nixosModules.intel"));
+        assert!(flake.contains("brasa.nixosModules.nvidia"));
+        assert!(!flake.contains("brasa.nixosModules.amd"));
+        // An AMD processor with an NVIDIA card: AMD's microcode too.
+        c.cpu_maker = CpuMaker::Amd;
+        let flake = pc_flake(&c);
+        assert!(flake.contains("brasa.nixosModules.amd") && flake.contains("brasa.nixosModules.nvidia"));
+        assert!(Gpu::Nvidia.supported());
+        assert_eq!(CpuMaker::from_vendor_id(" GenuineIntel"), CpuMaker::Intel);
+    }
+
     fn choices(target: Target) -> Choices {
         Choices {
             gaming: true,
@@ -426,6 +453,7 @@ mod tests {
             locale: "en_GB.UTF-8".into(),
             keyboard: "gb".into(),
             gpus: vec![Gpu::Amd],
+            cpu_maker: CpuMaker::Amd,
             wifi: false,
             source: Source::Release,
         }

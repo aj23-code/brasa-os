@@ -5,6 +5,14 @@ layout or workflow updates the README and gets an entry here.
 
 ## Unreleased - restart on NixOS
 
+- **NVIDIA and Intel support** (asked for by the user: the planned Forge PC has an Intel processor and an RTX 3080 Ti):
+  - `nixosModules.nvidia` (`modules/hardware/nvidia.nix`): NVIDIA's open kernel driver (GTX 16 / RTX 20 series and newer), kernel modesetting and the framebuffer, the driver loaded early so the boot animation shows, video memory kept across sleep, hardware video decoding (nvidia-vaapi-driver), on the long-term kernel the driver is built for (it overrides the newest kernel the AMD module picks). `nixosModules.intel`: Intel microcode and Intel video decoding.
+  - The installer no longer turns NVIDIA down: it reads the processor's maker and writes the matching modules (AMD, Intel, NVIDIA) into the new PC's flake, with a test for an Intel + NVIDIA PC. A new installer ISO is needed for it.
+  - Unfree packages are now a list each module adds to (`brasa.unfreePackages`): Steam and the Xbox adapter firmware (gaming), NVIDIA's driver (nvidia).
+  - CI builds a `forge-nvidia` system (Forge on Intel + NVIDIA), so the driver is checked and cached.
+  - **Explicit sync** in the compositor (`linux-drm-syncobj`, Smithay's), which NVIDIA's driver relies on for games and Xwayland apps to draw without flicker; Mesa and Xwayland use it too. Commits wait on the app's acquire point when it gives one, else on the buffer's fence as before. `BRASA_NO_SYNCOBJ=1` turns it off.
+  - Explicit sync tried on Blaze and working (a round of Black Ops 3 Zombies, Discord, Steam, a browser; a Vulkan app set acquire and release points on every frame). NVIDIA built, not yet tried on a real PC.
+
 - **Forge: the developer tools** (asked for by the user; chosen with them): Forge's switch (`brasa.dev.enable`, offered by the installer) had only placeholders. It now gives the Zed editor; Rust (cargo, rustc, rustfmt, clippy, rust-analyzer), Python (python3, uv), JavaScript/TypeScript (Node.js, pnpm), C/C++ (gcc, gdb, make, CMake, Ninja, pkg-config, clangd) and Go (go, gopls) system-wide, with language servers so Zed completes code out of the box; Podman for containers, with `docker` as Podman and DNS between containers; Git with the GitHub CLI, and delta as Git's diff viewer. Downloaded tools (pip wheels, npm native modules, Zed's own language servers) run through nix-ld, which every Brasa desktop already has. Projects can still pin their own tools in a flake dev shell. A `forge` host (`hosts/forge`) is built in CI, so Forge's packages reach the binary cache, and boots in the VM (`BRASA_VM_HOST=forge ./vm.sh start`).
   - Built (every tool checked in the system); not yet tried in the VM or on a Forge PC.
 

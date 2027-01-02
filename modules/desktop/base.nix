@@ -6,6 +6,15 @@
     description = "Primary non-root account.";
   };
 
+  options.brasa.unfreePackages = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    description = ''
+      The only unfree packages allowed, by name. Each module adds what it
+      needs (Steam in gaming.nix, NVIDIA's driver in hardware/nvidia.nix).
+    '';
+  };
+
   options.brasa.responsiveGpu = lib.mkOption {
     type = lib.types.bool;
     default = true;
@@ -20,6 +29,8 @@
   };
 
   config = {
+    nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) config.brasa.unfreePackages;
+
     nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
     # No NixOS manual among the apps (nixos-help, its app entry): Brasa is

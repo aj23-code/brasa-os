@@ -210,7 +210,28 @@ pub fn disks() -> Result<Vec<Disk>, String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hardware {
     pub cpu: String,
+    pub cpu_maker: CpuMaker,
     pub gpus: Vec<Gpu>,
+}
+
+/// Who made the processor: it picks the microcode updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CpuMaker {
+    Amd,
+    Intel,
+    #[default]
+    Other,
+}
+
+impl CpuMaker {
+    /// From /proc/cpuinfo's vendor_id.
+    pub fn from_vendor_id(id: &str) -> Self {
+        match id.trim() {
+            "AuthenticAMD" => CpuMaker::Amd,
+            "GenuineIntel" => CpuMaker::Intel,
+            _ => CpuMaker::Other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,17 +251,17 @@ impl Gpu {
             Gpu::Other => "Other graphics",
         }
     }
-    /// Whether Brasa ships drivers for it yet.
+    /// Whether Brasa ships drivers for it (NVIDIA since the nvidia module).
     pub fn supported(self) -> bool {
-        !matches!(self, Gpu::Nvidia)
+        true
     }
 }
 
 pub fn hardware() -> Hardware {
-    let cpu = std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("model name")).map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string()))
-        .unwrap_or_default();
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let field = |name: &str| cpuinfo.lines().find(|l| l.starts_with(name)).and_then(|l| l.split(':').nth(1)).unwrap_or("").trim().to_string();
+    let cpu = field("model name");
+    let cpu_maker = CpuMaker::from_vendor_id(&field("vendor_id"));
     let mut gpus = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") {
         for e in entries.flatten() {
@@ -261,7 +282,7 @@ pub fn hardware() -> Hardware {
             }
         }
     }
-    Hardware { cpu, gpus }
+    Hardware { cpu, cpu_maker, gpus }
 }
 
 #[cfg(test)]

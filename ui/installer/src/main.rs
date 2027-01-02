@@ -336,6 +336,7 @@ impl Installer {
             locale: LANGUAGES[self.language].1.to_string(),
             keyboard: KEYBOARDS[self.keyboard].1.to_string(),
             gpus: self.hardware.gpus.clone(),
+            cpu_maker: self.hardware.cpu_maker,
             wifi: self.wifi_used,
             // The automated VM tests install the ISO's own Brasa (it may not be
             // released yet); everyone else gets the newest release.
