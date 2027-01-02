@@ -52,7 +52,7 @@ impl Backend {
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {
             Backend::Winit(w) => w.backend.renderer().import_dmabuf(dmabuf, None).is_ok(),
-            Backend::Udev(u) => u.renderer().map(|r| r.import_dmabuf(dmabuf, None).is_ok()).unwrap_or(false),
+            Backend::Udev(u) => u.import_dmabuf(dmabuf),
             Backend::Uninit => false,
         }
     }

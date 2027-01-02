@@ -65,6 +65,38 @@ render_elements! {
     Blur=crate::blur::BlurElement,
 }
 
+/// One element of a frame in a few words, for the frame-stats log: what it
+/// is, where, whether it says it is opaque, and whether it has a buffer of
+/// its own the screen could show (dmabuf, shm, or none).
+pub fn describe(e: &OutputElement, renderer: &mut GlesRenderer, scale: Scale<f64>) -> String {
+    use smithay::backend::{allocator::Buffer as _, renderer::element::UnderlyingStorage};
+    let kind = match e {
+        OutputElement::Surface(_) => "surface",
+        OutputElement::Window(WindowElement::Surface(_)) => "window",
+        OutputElement::Window(WindowElement::Clipped(_)) => "window-clipped",
+        OutputElement::Window(WindowElement::Memory(_)) => "window-memory",
+        OutputElement::Window(_) => "window-other",
+        OutputElement::Moved(_) => "moved",
+        OutputElement::Texture(_) => "texture",
+        OutputElement::Memory(_) => "memory",
+        OutputElement::Shader(_) => "shader",
+        OutputElement::Solid(_) => "solid",
+        OutputElement::Blur(_) => "blur",
+        _ => "other",
+    };
+    let g = e.geometry(scale);
+    let opaque: i32 = e.opaque_regions(scale).iter().map(|r| r.size.w * r.size.h).sum();
+    let storage = match e.underlying_storage(renderer) {
+        Some(UnderlyingStorage::Wayland(b)) => match smithay::wayland::dmabuf::get_dmabuf(b) {
+            Ok(d) => format!("dmabuf {:?} {:?}", d.format().code, d.format().modifier),
+            Err(_) => "shm".to_string(),
+        },
+        Some(UnderlyingStorage::Memory(_)) => "memory".to_string(),
+        None => "none".to_string(),
+    };
+    format!("{kind} {}x{}+{}+{} opaque_px={opaque} {storage}", g.size.w, g.size.h, g.loc.x, g.loc.y)
+}
+
 /// A full-screen element in the base colour with a new identity each time, so
 /// the damage tracker redraws the whole frame.
 pub fn full_damage_backdrop(output: &Output, color: [f32; 4]) -> OutputElement {
@@ -826,6 +858,7 @@ pub fn output_elements(renderer: &mut GlesRenderer, scene: &mut Scene<'_>, outpu
     let glass: Vec<(LayerSurface, crate::blur::Glass)> = layers
         .iter()
         .flat_map(|l| map.layers_on(*l))
+        .filter(|s| map.layer_geometry(s).is_some_and(|g| g.size.w >= 2 && g.size.h >= 2))
         .filter_map(|s| crate::blur::glass_for_namespace(s.namespace(), mode).map(|g| (s.clone(), g)))
         .collect();
     let mut blurred = None;

@@ -35,7 +35,7 @@ use smithay::{
         wayland_server::backend::GlobalId,
     },
     utils::DeviceFd,
-    wayland::dmabuf::DmabufFeedbackBuilder,
+    wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder},
 };
 use tracing::{error, info, warn};
 
@@ -70,6 +70,12 @@ struct Gpu {
     /// No cursor or overlay planes, no direct scanout: everything composed into one buffer.
     no_planes: bool,
     renderer: GlesRenderer,
+    /// The GPU apps draw with and the buffer formats it takes from them;
+    /// None on software GPUs (no GPU buffers from apps there).
+    import: Option<(libc::dev_t, FormatSet)>,
+    /// The drawing GPU's render node: app buffers are tagged with it, which
+    /// the framebuffer exporter checks before showing one directly.
+    render_node: DrmNode,
     manager: Manager,
     outputs: HashMap<crtc::Handle, OutputSurface>,
     /// Connected screens that are turned off (in settings, or by a display tool).
@@ -161,6 +167,37 @@ struct OutputSurface {
     kelvin: u32,
     /// Frame timing, summarised now and then (`FrameStats`).
     stats: FrameStats,
+    /// Which buffer formats to ask apps for (`ScanoutFeedback`).
+    feedback: Option<ScanoutFeedback>,
+}
+
+/// Buffer formats to ask apps for on one screen. Normally the ones the GPU
+/// draws from. A window the screen could show as it is (a full-screen game)
+/// is asked for formats the screen itself takes too (the scanout tranche):
+/// then the display hardware shows the app's own frames, with no copy into
+/// Brasa's picture of the screen (direct scanout), which is quicker and
+/// lower-latency. Smithay falls back to copying whenever it can't.
+#[derive(Clone)]
+struct ScanoutFeedback {
+    render: DmabufFeedback,
+    scanout: DmabufFeedback,
+}
+
+impl ScanoutFeedback {
+    fn new(render_dev: libc::dev_t, render_formats: &FormatSet, display_dev: libc::dev_t, planes: &smithay::backend::drm::Planes) -> Option<Self> {
+        // Only formats Brasa can also draw from, so a frame the screen turns
+        // down can still be copied.
+        let screen: FormatSet = planes.primary.iter().chain(planes.overlay.iter())
+            .flat_map(|p| p.formats.iter().copied())
+            .filter(|f| render_formats.contains(f))
+            .collect();
+        let render = DmabufFeedbackBuilder::new(render_dev, render_formats.iter().copied()).build().ok()?;
+        let scanout = DmabufFeedbackBuilder::new(render_dev, render_formats.iter().copied())
+            .add_preference_tranche(display_dev, Some(smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags::Scanout), screen)
+            .build()
+            .ok()?;
+        Some(ScanoutFeedback { render, scanout })
+    }
 }
 
 /// Frame timing for one screen, for finding stutter: a debug switch, off
@@ -184,13 +221,20 @@ struct FrameStats {
     late: u32,
     worst_wait: Duration,
     sent_at: Option<std::time::Instant>,
+    /// Frames the screen showed straight from an app's buffer (direct scanout).
+    direct: u32,
+    /// How the full-screen window was last shown, if one was on top.
+    fullscreen: Option<String>,
+    /// The last frame's elements while a full-screen window was on top,
+    /// top first (`render::describe`).
+    scene: Vec<String>,
 }
 
 impl FrameStats {
     const EVERY: Duration = Duration::from_secs(5);
 
     fn new() -> Self {
-        FrameStats { on: false, since: std::time::Instant::now(), drawn: 0, empty: 0, work: Duration::ZERO, worst_work: Duration::ZERO, late: 0, worst_wait: Duration::ZERO, sent_at: None }
+        FrameStats { on: false, since: std::time::Instant::now(), drawn: 0, empty: 0, work: Duration::ZERO, worst_work: Duration::ZERO, late: 0, worst_wait: Duration::ZERO, sent_at: None, direct: 0, fullscreen: None, scene: Vec::new() }
     }
 
     fn rendered(&mut self, work: Duration, drawn: bool) {
@@ -234,12 +278,17 @@ impl FrameStats {
                 drawn = self.drawn,
                 empty = self.empty,
                 late = self.late,
+                direct = self.direct,
+                fullscreen = self.fullscreen.as_deref().unwrap_or("none"),
                 avg_work_ms = ms(self.work / frames),
                 worst_work_ms = ms(self.worst_work),
                 worst_wait_ms = ms(self.worst_wait),
                 budget_ms = ms(refresh),
                 "frame stats"
             );
+            if !self.scene.is_empty() {
+                info!(output = name, elements = ?self.scene, "full-screen frame");
+            }
         }
         let sent_at = self.sent_at;
         *self = FrameStats::new();
@@ -272,6 +321,17 @@ impl UdevData {
 
     pub fn seat_name(&self) -> String {
         self.session.seat()
+    }
+
+    /// Take an app's GPU buffer. It is tagged with the GPU it is for, or
+    /// Smithay never considers it for direct scanout.
+    pub fn import_dmabuf(&mut self, dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf) -> bool {
+        let Some(gpu) = self.gpu.as_mut() else { return false };
+        if gpu.renderer.import_dmabuf(dmabuf, None).is_err() {
+            return false;
+        }
+        dmabuf.set_node(Some(gpu.render_node));
+        true
     }
 
     pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
@@ -418,6 +478,7 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
         .copied()
         .collect();
     let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), FORMATS.iter().copied(), render_formats);
+    let import = (!software).then(|| (render_node.dev_id(), renderer.dmabuf_formats()));
 
     let token = state.loop_handle.insert_source(notifier, move |event, _meta, state| match event {
         DrmEvent::VBlank(crtc) => {
@@ -456,7 +517,7 @@ fn add_gpu(state: &mut Brasa, path: &Path) -> Result<(), Box<dyn std::error::Err
     // out damage tracking when something looks stale.
     let full_redraw = software || std::env::var_os("BRASA_FULL_REDRAW").is_some();
     let no_planes = software || std::env::var_os("BRASA_NO_PLANES").is_some();
-    data.gpu = Some(Gpu { node, full_redraw, no_planes, software, renderer, manager, outputs: HashMap::new(), off: Vec::new(), _token: token });
+    data.gpu = Some(Gpu { node, full_redraw, no_planes, software, renderer, import, render_node, manager, outputs: HashMap::new(), off: Vec::new(), _token: token });
     scan_connectors(state);
     Ok(())
 }
@@ -566,6 +627,10 @@ fn enable(state: &mut Brasa, mut head: Head, mode: Option<DrmMode>, scale: Optio
         return false;
     };
     let planes = gpu.manager.device().planes(&crtc).ok();
+    let feedback = match (&gpu.import, &planes) {
+        (Some((dev, formats)), Some(planes)) if !gpu.no_planes => ScanoutFeedback::new(*dev, formats, gpu.node.dev_id(), planes),
+        _ => None,
+    };
     let make = if head.identity.make.is_empty() { "Unknown".into() } else { head.identity.make.clone() };
     let model = if head.identity.model.is_empty() { "Unknown".into() } else { head.identity.model.clone() };
     let output = kept.map(|k| k.output).unwrap_or_else(|| Output::new(head.name.clone(), PhysicalProperties { size: (head.size_mm.0 as i32, head.size_mm.1 as i32).into(), subpixel: head.subpixel, make, model }));
@@ -581,7 +646,7 @@ fn enable(state: &mut Brasa, mut head: Head, mode: Option<DrmMode>, scale: Optio
                 drm.with_compositor(|c| c.set_debug_flags(smithay::backend::renderer::DebugFlags::TINT));
             }
             info!(output = head.name, id = head.id(), size = ?wl_mode.size, refresh = wl_mode.refresh, scale, "screen ready");
-            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false, kelvin: 0, stats: FrameStats::new() });
+            gpu.outputs.insert(crtc, OutputSurface { output: output.clone(), head, drm, global, redraw: Redraw::Idle, dark: false, repaint_all: false, kelvin: 0, stats: FrameStats::new(), feedback });
         }
         Err(err) => {
             warn!(output = head.name, "could not set up the screen: {err}");
@@ -810,7 +875,11 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     }
     // Software GPUs: compose everything into one buffer (no cursor or overlay
     // planes, no direct scanout of client buffers).
-    let flags = if gpu.no_planes { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    // A full-screen game's frames may be in another format than Brasa's
+    // picture of the screen (8-bit against 10-bit): the screen may still show
+    // them as they are. Smithay tests each frame with the display first and
+    // composes it as usual when the screen turns it down.
+    let flags = if gpu.no_planes { FrameFlags::empty() } else { FrameFlags::DEFAULT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY };
     let started = std::time::Instant::now();
     let result = surface.drm.render_frame(&mut gpu.renderer, &elements, clear, flags);
     if debug_frames() {
@@ -837,7 +906,27 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     let drawn = matches!(&result, Ok(f) if !f.is_empty);
     if surface.stats.on {
         surface.stats.rendered(work_started.elapsed(), drawn);
+        if let Ok(frame) = &result {
+            if drawn && matches!(frame.primary_element, smithay::backend::drm::compositor::PrimaryPlaneElement::Element(_)) {
+                surface.stats.direct += 1;
+            }
+            let top = crate::shell::top_window(scene.space, Some(&output)).filter(|w| crate::shell::is_fullscreen(w));
+            if let Some(s) = top.and_then(|w| smithay::wayland::seat::WaylandFocus::wl_surface(w)) {
+                let shown = frame.states.element_render_state(&*s).map(|r| format!("{:?}", r.presentation_state));
+                surface.stats.fullscreen = shown.or(surface.stats.fullscreen.take());
+                let scale = smithay::utils::Scale::from(output.current_scale().fractional_scale());
+                surface.stats.scene = elements
+                    .iter()
+                    .take(16)
+                    .map(|e| {
+                        let shown = frame.states.element_render_state(smithay::backend::renderer::element::Element::id(e).clone()).map(|r| format!("{:?}", r.presentation_state)).unwrap_or_else(|| "-".into());
+                        format!("{} [{shown}]", render::describe(e, &mut gpu.renderer, scale))
+                    })
+                    .collect();
+            }
+        }
     }
+    let feedback = surface.feedback.clone();
     surface.stats.report(&surface.head.name, refresh_period(&output));
     let next = match result {
         Ok(frame) if !frame.is_empty => match surface.drm.queue_frame(()) {
@@ -869,11 +958,26 @@ fn render_output(state: &mut Brasa, crtc: crtc::Handle) {
     set_redraw(state, crtc, next);
     if let Some(states) = render_states {
         state.update_primary_outputs(&output, &states);
+        if let Some(fb) = &feedback {
+            send_feedback(state, &output, &states, fb);
+        }
     }
     state.send_frames(&output);
     // Windows in motion: draw again next frame.
     if crate::anim::tick(state) {
         state.queue_redraw(&output);
+    }
+}
+
+/// Tell each window on `output` which buffer formats to use: the screen's own
+/// for one the screen showed (or could show) as it is, else the GPU's.
+fn send_feedback(state: &Brasa, output: &Output, states: &smithay::backend::renderer::element::RenderElementStates, fb: &ScanoutFeedback) {
+    use smithay::backend::renderer::element::utils::select_dmabuf_feedback;
+    use smithay::desktop::utils::surface_primary_scanout_output;
+    for window in state.space.elements() {
+        window.send_dmabuf_feedback(output, surface_primary_scanout_output, |surface, _| {
+            select_dmabuf_feedback(surface, states, &fb.render, &fb.scanout)
+        });
     }
 }
 

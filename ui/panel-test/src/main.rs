@@ -423,10 +423,11 @@ fn main() -> Result<(), iced_layershell::Error> {
             ..LayerShellSettings::default()
         },
         // Top right, under the bar (exclusive zone 0 keeps it clear of the
-        // bar's). One pixel tall until a notification arrives.
+        // bar's). One pixel tall, below everything, until a notification
+        // arrives (`resize_popups`).
         Part::Notifications => LayerShellSettings {
             anchor: Anchor::Top | Anchor::Right,
-            layer: Layer::Overlay,
+            layer: Layer::Background,
             size: Some((px(popups::surface_size(&[], Look::default()).0), 1)),
             exclusive_zone: 0,
             keyboard_interactivity: KeyboardInteractivity::None,
@@ -1753,11 +1754,18 @@ fn month_grid(today: chrono::NaiveDate, offset: i32) -> (String, Vec<[Option<u32
     (first.format("%B %Y").to_string(), weeks, is_this_month.then(|| today.day()))
 }
 
-/// Fits the popups surface to its cards.
+/// Fits the popups surface to its cards. With none it goes below everything:
+/// an empty surface over a full-screen game would make the compositor copy
+/// every frame instead of letting the screen show the game's own (direct
+/// scanout).
 fn resize_popups(panel: &Panel) -> Task<Message> {
     let scale = panel.size_mode.scale();
     let (w, h) = popups::surface_size(&panel.popups, Look::new(panel.mode, panel.size_mode));
-    Task::done(Message::SizeChange(((w * scale).round() as u32, (h * scale).round().max(1.0) as u32)))
+    let layer = if panel.popups.is_empty() { Layer::Background } else { Layer::Overlay };
+    Task::batch([
+        Task::done(Message::LayerChange(layer)),
+        Task::done(Message::SizeChange(((w * scale).round() as u32, (h * scale).round().max(1.0) as u32))),
+    ])
 }
 
 fn view(panel: &Panel) -> Element<'_, Message> {
